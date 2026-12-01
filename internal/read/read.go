@@ -53,7 +53,7 @@ func Proxyfile(path string) (*File, []model.Problem) {
 	if problems != nil {
 		return nil, problems
 	}
-	inline, originsProblems := readOrigins(root)
+	inline, originsProblems := readOrigins(g, root)
 	proto, protoProblems := readProto(root, path)
 	if problems := slices.Concat(meaning(g), originsProblems, protoProblems); len(problems) > 0 {
 		model.SortProblems(problems)
@@ -69,10 +69,15 @@ func Proxyfile(path string) (*File, []model.Problem) {
 	return file, nil
 }
 
-// readOrigins reads the origins the proxyfile writes, or returns nil when "origins" names a file.
-func readOrigins(root *tree.Node) (*origins.File, []model.Problem) {
+// readOrigins reads the origins the proxyfile writes, or returns nil when "origins" names a file, with the rules that
+// read them against the gateway.
+func readOrigins(g *model.Gateway, root *tree.Node) (*origins.File, []model.Problem) {
 	if environments := root.Get("origins"); environments.Kind == tree.Map {
-		return origins.Inline(root.Get("cors"), environments)
+		file, problems := origins.Inline(root.Get("cors"), environments)
+		if problems != nil {
+			return nil, problems
+		}
+		return file, OriginChecks(g, file)
 	}
 	// An origins file holds its own cors settings, and those are the ones render.Read gives the generator, so a cors
 	// written here would be ignored.

@@ -228,7 +228,7 @@ func TestCheck(t *testing.T) {
 		// The key is the environment's name, so the name key of an origins file's environment is not known here.
 		{name: "environment with a name key", spec: Proxyfile,
 			document: m.Replaced(4, 4, "origins:", "  all: {hosts: [localhost], name: all}"),
-			want:     []string{`g.yaml:5:29: unknown key "name"; known here: hosts, origins, patterns`}},
+			want:     []string{`g.yaml:5:29: unknown key "name"; known here: ask_unlisted, hosts, origins, patterns, question`}},
 		{name: "cors max_age a number", spec: Proxyfile,
 			document: m.Replaced(4, 4, "cors: {max_age: 600}", "origins:", "  all: {hosts: [localhost]}"),
 			want:     []string{`g.yaml:4:17: "max_age" must be text; quote it`}},

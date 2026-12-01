@@ -201,8 +201,11 @@ type answer struct {
 	forms map[string]*regexp.Regexp
 	// made holds response headers the answer must carry with a value the regular expression matches, for a value the
 	// proxy makes anew on an answer no stub wrote, such as the request id of its own 404.
-	made       map[string]*regexp.Regexp
-	body       string // the body the stub received; "" is not compared
+	made map[string]*regexp.Regexp
+	body string // the body the stub received; "" is not compared
+	// ownBody is the body of an answer the proxy wrote itself, such as its refusal of a browser origin; "" is not
+	// compared. A stub's echo is never that body, so a row that wants one also fails when a stub answered.
+	ownBody    string
 	noTrailers bool   // the stub must have received no trailer
 	marked     string // the value of the target's unchecked mark the stub must receive
 	unmarked   bool   // the stub must not receive the target's unchecked mark
@@ -320,6 +323,9 @@ func compare(want answer, got result, mark string) []string {
 		if value := strings.Join(got.header.Values(name), ","); !want.made[name].MatchString(value) {
 			differ("header %s: got %q, want a value %s matches", name, value, want.made[name])
 		}
+	}
+	if want.ownBody != "" && got.body != want.ownBody {
+		differ("body: got %q, want %q", got.body, want.ownBody)
 	}
 	if want.grpcStatus != "" {
 		status := got.trailer.Get("grpc-status")

@@ -31,7 +31,16 @@ type CORS struct {
 type Environment struct {
 	Name                     string
 	Hosts, Origins, Patterns []string  // nil when not written or empty
+	AskUnlisted              *Check    // nil when ask_unlisted is not written
 	Pos                      model.Pos // the environment's mapping in an origins file; its key in the proxyfile
+}
+
+// Check is an environment's ask_unlisted: the service and the path asked about a browser origin that the environment's
+// lists and hosts do not admit, and the question it is asked.
+type Check struct {
+	Service  model.Text // at the position of ask_unlisted's value, which the rule of a declared service names
+	Path     string
+	Question string // "" when question is not written
 }
 
 // Listed says whether the environment admits origins by a list, origins or patterns: only such an environment answers
@@ -169,14 +178,30 @@ func (r *reader) environments(holder *tree.Node, none string, list []writtenEnvi
 		}
 		r.hostsOnce(i, name, hosts)
 		environments = append(environments, Environment{
-			Name:     name,
-			Hosts:    r.values(name, item, hostList),
-			Origins:  r.values(name, item, originList),
-			Patterns: r.values(name, item, patternList),
-			Pos:      w.pos,
+			Name:        name,
+			Hosts:       r.values(name, item, hostList),
+			Origins:     r.values(name, item, originList),
+			Patterns:    r.values(name, item, patternList),
+			AskUnlisted: r.check(name, item),
+			Pos:         w.pos,
 		})
 	}
 	return environments
+}
+
+// check reads an environment's ask_unlisted with its question, nil when ask_unlisted is not written. A question with
+// no check to ask it of is refused, as a key of the auth check is without auth.ask. Whether the service is declared is
+// read against the proxyfile's services, which an origins file does not hold (read.OriginChecks).
+func (r *reader) check(environment string, item *tree.Node) *Check {
+	ask := item.Get("ask_unlisted")
+	if ask == nil {
+		if question := item.Entry("question"); question != nil {
+			r.Add(question.KeyPos, "environment %q: question is written, but ask_unlisted is not", environment)
+		}
+		return nil
+	}
+	service, path := model.SplitAsk(ask.Text)
+	return &Check{Service: model.Text{Value: service, Pos: ask.Pos}, Path: path, Question: item.GetText("question")}
 }
 
 // values returns the texts of one list of an environment, after it checks each against the list's form and the

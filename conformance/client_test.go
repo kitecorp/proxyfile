@@ -35,7 +35,8 @@ type result struct {
 	status          int
 	err             error // set when no answer came (a TLS refusal, a closed connection)
 	header, trailer http.Header
-	echo            *echo // nil when no stub wrote the answer
+	body            string // the answer's body as read, which answer.ownBody compares
+	echo            *echo  // nil when no stub wrote the answer
 	// stubError is set when the answer is a stub's own to a request its HTTP server could not read, which no handler
 	// sees, so it carries no echo: Go's net/http server writes it with Content-Type: text/plain; charset=utf-8 and a
 	// body that starts with the status code and its text, such as 400 Bad Request (conn.serve in net/http/server.go,
@@ -200,6 +201,7 @@ func (w *world) sendOn(client *http.Client, r request) result {
 		got.err = fmt.Errorf("reading the answer: %w", err)
 		return got
 	}
+	got.body = string(data)
 	got.echo = readEcho(resp.Header.Get("content-type"), data)
 	got.stubError = resp.Header.Get("content-type") == "text/plain; charset=utf-8" &&
 		strings.HasPrefix(string(data), fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))

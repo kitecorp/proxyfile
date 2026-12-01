@@ -111,7 +111,7 @@ func TestReadProblems(t *testing.T) {
 		{name: "no environment", file: `{"environments": []}`,
 			want: []string{`o.json:1:18: the file names no environment`}},
 		{name: "unknown key", file: `{"environments": [{"name": "a", "hosts": ["x.example"], "domains": []}]}`,
-			want: []string{`o.json:1:57: unknown key "domains"; known here: hosts, name, origins, patterns`}},
+			want: []string{`o.json:1:57: unknown key "domains"; known here: ask_unlisted, hosts, name, origins, patterns, question`}},
 		{name: "name twice", file: `{"environments": [{"name": "a", "hosts": ["x.example"]}, {"name": "a", "hosts": ["y.example"]}]}`,
 			want: []string{`o.json:1:58: environment "a" is listed twice`}},
 		// Both spellings of no name, counted from 1; two environments without a name are not also listed twice.

@@ -37,6 +37,22 @@ routes = [
 ]
 `
 
+// asking is a valid proxyfile whose live environment puts a browser origin its lists do not hold to the check on line
+// 8, asking the question on line 9, which the origin check rows change, one change each.
+var asking = testsupport.Document{
+	"listen: 8000",
+	"services:",
+	"  web: {http: 3000}",
+	"  rpc-backend: {grpc: 5000}",
+	"origins:",
+	"  live:",
+	"    hosts: [api.example.com]",
+	"    ask_unlisted: web /origin",
+	"    question: browser-origin",
+	"routes:",
+	"  - {name: web, prefix: /, to: web}",
+}
+
 func TestReadProblems(t *testing.T) {
 	cases := []struct {
 		name string
@@ -362,6 +378,20 @@ func TestReadProblems(t *testing.T) {
 		{name: "HOCON: rate as a number", file: "g.conf",
 			document: bHOCON + "envoy { tracing { provider { xray { segment = s, sample { rate = 5 } } } } }\n",
 			want:     []string{`g.conf: envoy.tracing.provider.xray.sample.rate: "rate" must be a whole percentage such as 5%`}},
+		// An environment may put a browser origin its lists do not hold to a check of its own, written as auth.ask is,
+		// a service with an http port and a path, and asked the environment's question; a question with no check to
+		// ask it of is refused, as a key of the auth check is without ask.
+		{name: "an origin no list holds put to a check", document: asking.String()},
+		{name: "an origin check naming a service that is not declared",
+			document: asking.Replaced(8, 8, "    ask_unlisted: nobody /origin"),
+			want:     []string{`g.yaml:8:19: environment "live": the service "nobody" is not declared`}},
+		{name: "an origin check naming a service with no http port",
+			document: asking.Replaced(8, 8, "    ask_unlisted: rpc-backend /origin"),
+			want:     []string{`g.yaml:8:19: environment "live": the service "rpc-backend" has no http port`}},
+		{name: "an origin check with no path", document: asking.Replaced(8, 8, "    ask_unlisted: web"),
+			want: []string{`g.yaml:8:19: "ask_unlisted" must be a service and a path, such as accounts /check`}},
+		{name: "a question with no origin check", document: asking.Replaced(8, 8),
+			want: []string{`g.yaml:8:5: environment "live": question is written, but ask_unlisted is not`}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

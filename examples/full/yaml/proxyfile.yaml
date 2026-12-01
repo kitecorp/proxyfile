@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=../../../schema/proxyfile.schema.json
-# Every key but rpc.proto, envoy.tracing, the xray provider, hash.client, nginx and haproxy, with invented values.
+# Every key but rpc.proto, envoy.tracing, the xray provider, hash.client, origins.<environment name>.ask_unlisted and question, nginx and haproxy, with invented values.
 listen: 10000
 admin: 9901
 tls:

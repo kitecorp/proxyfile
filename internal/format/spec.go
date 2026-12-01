@@ -90,6 +90,10 @@ const (
 	// A header named exactly, for the rules that take no prefix: auth.only_with_header and a tracing tag's header.
 	lowerHeaderPattern = `^[a-z0-9][a-z0-9-]*$`
 	lowerHeaderExpect  = "a lower-case header name"
+	// A key that names a check: one service name, one space and a path, as auth.ask and an environment's ask_unlisted
+	// write it. The reader splits the value at the space (model.SplitAsk).
+	askPattern = `^[a-z][a-z0-9-]* /[^\t\n\f\r ]*$`
+	askExpect  = "a service and a path, such as accounts /check"
 	// Envoy 1.40.2 holds these whole numbers in a uint32 and refuses a larger value when it loads the file:
 	// max_headers_count (protocol.proto), which limits.request_headers.count is written to; the circuit breakers'
 	// max_connections, max_pending_requests and max_requests (circuit_breaker.proto), which limits.connections is
@@ -132,6 +136,11 @@ func serviceName(name, doc string, required bool) Field {
 
 func path(name, doc string) Field {
 	return Field{Name: name, Doc: doc, Kind: Text, Pattern: `^/`, Expect: "a path starting with /"}
+}
+
+// ask is a key that names a check, a service and the path it is asked at; the rules give the service an http port.
+func ask(name, doc string) Field {
+	return Field{Name: name, Doc: doc, Kind: Text, Pattern: askPattern, Expect: askExpect, Rule: "The service needs an `http` port."}
 }
 
 // absolutePath is a file the proxy reads on its host. It is absolute, so what the file names never depends on the
@@ -269,8 +278,7 @@ var Proxyfile = Field{
 		// AtLeastOneOf and authNeeds say so for the schema, and each key's Rule for the key tables.
 		{Name: "auth", Doc: "The checks every request goes through before it reaches a service: a service of yours asked about each request, " +
 			"a signed token the proxy verifies, or both.", Kind: Map, Rule: "At least one of `ask` and `jwt`. Without `auth` there is no check.", AtLeastOneOf: []string{"ask", "jwt"}, Needs: authNeeds, Fields: []Field{
-			{Name: "ask", Doc: "The service and the path the gateway asks.", Kind: Text,
-				Pattern: `^[a-z][a-z0-9-]* /[^\t\n\f\r ]*$`, Expect: "a service and a path, such as accounts /check", Rule: "The service needs an `http` port."},
+			ask("ask", "The service and the path the gateway asks."),
 			{Name: "timeout", Doc: "How long the gateway waits for the answer.", Kind: Text,
 				Pattern: model.TimePattern, Expect: "a time such as 2s", Rule: "Required with `ask`, and refused without it. At most `4294967295s`. `none` is not accepted."},
 			{Name: "enabled", Doc: "true runs the check on every request it applies to, false on none.", Kind: Bool,
@@ -296,7 +304,8 @@ var Proxyfile = Field{
 			Kind: Either, Required: true, Expect: "a mapping of environments by name, or a file name", Rule: "At least one environment.", Choices: []Field{
 				{Kind: Text, Pattern: `^[^\t\n\f\r ]+$`, Expect: "a file name"},
 				{Kind: Dict, Key: &Field{Name: "environment name", Kind: Text, Pattern: `[\s\S]`, Expect: "one character or more"},
-					Item: &Field{Doc: "One environment: its hosts and the browser origins it admits.", Kind: Map, Fields: environmentLists}},
+					Item: &Field{Doc: "One environment: its hosts and the browser origins it admits.", Kind: Map, Fields: environmentLists,
+						Needs: environmentNeeds}},
 			}},
 		{Name: "routes", Doc: "The routes, tried in the order written; the rpc entry marks where the RPC routes go.", Kind: List, Required: true,
 			Rule: "Not empty. The rpc entry is `- rpc:` in YAML and `{ rpc { ... } }` in HOCON.",
@@ -542,7 +551,22 @@ var (
 			"Lower case, `http` or `https`, no path."),
 		withRule(texts("patterns", "The browser origins admitted by pattern, where * matches any run of characters.", false),
 			"A `*` matches dots too. Each is `scheme://host[:port]` with at least one `*`."),
+		// A gateway whose customers bring their own domains cannot list them all, so it asks a service of its own about
+		// an origin no list holds.
+		withRule(ask("ask_unlisted", "The service and the path asked about a browser origin that neither origins nor patterns holds, "+
+			"and that is not on one of the hosts; an origin it admits is answered as a listed one."),
+			"The service needs an `http` port. It is asked before CORS, and sent the `Origin` and `question`: its `200` admits "+
+				"the origin, and any other answer, or none within `"+model.FormatSeconds(model.UnlistedCheckMillis)+"`, refuses it "+
+				"with the `403` a foreign origin gets. An origin a list or a host admits is never asked about."),
+		// The question is a header value, which Envoy's check writes through its substitution formatter, where a % starts
+		// a command, so it keeps to the characters of a route's name.
+		{Name: "question", Doc: "The question sent to the check ask_unlisted names, in x-gateway-question.",
+			Kind: Text, Pattern: routeNamePattern, Expect: routeNameExpect,
+			Rule: "Needs `ask_unlisted`. Without it the check is sent no `x-gateway-question`."},
 	}
+	// environmentNeeds says, for the schema, that question needs ask_unlisted beside it; the origins reader refuses the
+	// same in its own words.
+	environmentNeeds = map[string][]string{"question": {"ask_unlisted"}}
 )
 
 // The rules for hosts, origins and patterns belong to the origins reader, which names the environment in its
@@ -555,7 +579,7 @@ var Origins = Field{
 		corsField,
 		{Name: "environments", Doc: "The environments, each with its hosts and the browser origins it admits.", Kind: List, Required: true,
 			Rule: "At least one environment.",
-			Item: &Field{Doc: "One environment.", Kind: Map, Place: "origins.<environment name>", Fields: slices.Concat([]Field{
+			Item: &Field{Doc: "One environment.", Kind: Map, Place: "origins.<environment name>", Needs: environmentNeeds, Fields: slices.Concat([]Field{
 				{Name: "name", Doc: "The environment's name.", Kind: Text, Required: true, Place: "origins.<environment name>",
 					Rule: "It names the environment's virtual host. Not empty, and not used by another environment."},
 			}, environmentLists)}},

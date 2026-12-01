@@ -20,6 +20,10 @@ var (
 	// addon built outside HAProxy's source tree, and the OpenTracing filter is not compiled into the images either.
 	haproxyNoTracing = Support{Level: Refused,
 		Note: "the official HAProxy images have no tracing filter (the OpenTelemetry filter is an addon built from source); remove tracing, or render it for envoy"}
+	// haproxyNoUnlistedCheck is the declaration of an environment's ask_unlisted and its question: HAProxy decides an
+	// origin by ACLs before its check action runs, and this version asks no check before that decision.
+	haproxyNoUnlistedCheck = Support{Level: Refused,
+		Note: "not written by this version's HAProxy generator; list the origin in origins or patterns, or render it for envoy"}
 	// haproxyNoZone is what HAProxy says of a server address that carries an IPv6 zone, such as fe80::1%eth0: the reader
 	// takes it as an IP address (netip.ParseAddr), and HAProxy refuses to load it in a server line ("could not resolve
 	// address", measured on HAProxy 3.2.26 and 3.4.7, with the brackets and without them).
@@ -324,6 +328,8 @@ var haproxyTarget = Target{Name: "haproxy", Title: "HAProxy", Keys: map[string]S
 		Note: "an admitted Origin longer than 872 bytes less the length of cors.expose_headers is answered 403 with the body Invalid CORS request before the check and the service, where the Envoy output echoes it: HAProxy has 1,024 bytes for the lines it adds to an answer"},
 	"origins.<environment name>.patterns": {Level: Partial,
 		Note: "an admitted Origin longer than 872 bytes less the length of cors.expose_headers is answered 403 with the body Invalid CORS request before the check and the service, where the Envoy output echoes it: HAProxy has 1,024 bytes for the lines it adds to an answer"},
+	"origins.<environment name>.ask_unlisted": haproxyNoUnlistedCheck,
+	"origins.<environment name>.question":     haproxyNoUnlistedCheck,
 
 	"routes":       {Level: Supported},
 	"routes[].rpc": {Level: Supported},

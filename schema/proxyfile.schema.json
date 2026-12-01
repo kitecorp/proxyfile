@@ -464,8 +464,18 @@
         {
           "additionalProperties": {
             "additionalProperties": false,
+            "dependentRequired": {
+              "question": [
+                "ask_unlisted"
+              ]
+            },
             "description": "One environment: its hosts and the browser origins it admits.",
             "properties": {
+              "ask_unlisted": {
+                "description": "The service and the path asked about a browser origin that neither origins nor patterns holds, and that is not on one of the hosts; an origin it admits is answered as a listed one.",
+                "pattern": "^[a-z][a-z0-9-]* /[^\\t\\n\\f\\r ]*$",
+                "type": "string"
+              },
               "hosts": {
                 "description": "The host names the environment serves, without a port.",
                 "items": {
@@ -486,6 +496,11 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "question": {
+                "description": "The question sent to the check ask_unlisted names, in x-gateway-question.",
+                "pattern": "^[A-Za-z0-9._-]+$",
+                "type": "string"
               }
             },
             "required": [

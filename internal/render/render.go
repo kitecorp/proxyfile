@@ -110,7 +110,7 @@ func Read(req Request) (*Run, []model.Problem) {
 		var root *tree.Node
 		file, root, problems = origins.Read(originsPath)
 		if problems == nil {
-			problems = format.Refusals(format.Origins, root, proxyfile.Tree, target)
+			problems = slices.Concat(read.OriginChecks(g, file), format.Refusals(format.Origins, root, proxyfile.Tree, target))
 		}
 		all = append(all, problems...)
 		inputPaths = append(inputPaths, originsPath)

@@ -138,6 +138,19 @@ the case of letters reach the route, the check and the service as sent. So write
 service that holds nothing that needs the check, as the sign-in services of the recipes are. A route that must open
 one path of a service that holds more is matched with `path`, not `prefix`.
 
+## The check of an origin no list holds
+
+An environment of `origins` may put a browser origin its lists and hosts do not admit to a check of its own,
+`ask_unlisted`, written as `ask` is, with the question `question`
+([An origin no list holds](origins.md#an-origin-no-list-holds)). That check is asked before CORS and before this one,
+in HTTP mode as this one is, at its own path, with the `Origin` and the question in `x-gateway-question`; it is never
+sent the client's `Authorization`, and `send`, `accept`, `send_request` and `when_unavailable` do not apply to it. Its
+`200` admits the origin, and the request then goes through this check as a request from a listed origin does: a
+denial of this check reaches the client with the origin's `Access-Control-Allow-Origin`. Any other answer, a `5xx`
+among them, and no answer within `1s`, refuse the origin with the `403` a foreign origin gets, before this check is
+asked. A route with `auth: off` turns this check off, not the origin's. The envoy target writes it; the nginx and
+haproxy targets refuse the key ([Portability](portability.md)).
+
 ## Recipes
 
 Each recipe shows the services, the `auth` block and the routes it needs. The sign-in route comes before the
