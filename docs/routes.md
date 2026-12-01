@@ -76,6 +76,9 @@ seconds.
 
 - Each limited route has one bucket, shared by its copy in every environment. On the rpc entry, every method the entry
   routes shares one bucket. A route without `rate_limit` is never limited.
+- A limit does not limit the calls to the check of an origin no list holds: an environment that writes `ask_unlisted`
+  asks it about every request from such an origin before the request reaches a bucket, on a limited route too, so the
+  check's service carries that load ([An origin no list holds](origins.md#an-origin-no-list-holds)).
 - With `by: client`, the default, each client address has a bucket of its own: the address
   [`client_address`](listener.md#the-clients-address) names. With `forwarded`, a client that reaches the gateway
   directly writes its own `X-Forwarded-For`, and so chooses its own bucket; a gateway on plain HTTP that faces its

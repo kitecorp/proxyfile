@@ -1,5 +1,6 @@
-# Every key but rpc.proto, envoy.tracing, the xray provider, hash.client, nginx and haproxy, in HOCON, with invented
-# values. It gives the same envoy.yaml as ../yaml/proxyfile.yaml.
+# Every key but rpc.proto, envoy.tracing, the xray provider, hash.client, origins.<environment name>.ask_unlisted
+# and question, nginx and haproxy, in HOCON, with invented values. It gives the same envoy.yaml as
+# ../yaml/proxyfile.yaml.
 listen = 10000
 admin = 9901
 

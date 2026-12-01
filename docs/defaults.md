@@ -115,11 +115,13 @@ what that is.
   user agent or referrer, because paths can carry links and tokens. With `log`, the request log writes every response
   at or above `status_from`, every response with a response flag, and `sample` of the rest, chosen by the first eight
   hex digits of `x-request-id`.
-- **The order of the filters:** set metadata (with `auth.ask`), header mutation, the RBAC refusal of a foreign browser
-  origin, CORS, the rate limit filter (only when a route or the rpc entry has a `rate_limit`), the token filter (with
-  `auth.jwt`), the auth check (with `auth.ask`), the Lua status filter and the Connect bridge (with an rpc entry, unless
-  `envoy.connect_bridge` is `false`), and the router. A foreign origin and a request over a rate limit are refused
-  before a token is verified or the check could be called, and a token is verified before the check is asked.
+- **The order of the filters:** set metadata (with `auth.ask`), header mutation, the check of each environment that
+  writes `ask_unlisted`, which RBAC reads ([An origin no list holds](origins.md#an-origin-no-list-holds)), the RBAC
+  refusal of a foreign browser origin, CORS, the rate limit filter (only when a route or the rpc entry has a
+  `rate_limit`), the token filter (with `auth.jwt`), the auth check (with `auth.ask`), the Lua status filter and the
+  Connect bridge (with an rpc entry, unless `envoy.connect_bridge` is `false`), and the router. A foreign origin and a
+  request over a rate limit are refused before a token is verified or the check could be called, and a token is
+  verified before the check is asked.
 
 ## Fixed names
 
@@ -139,7 +141,10 @@ runtime value, for example, looks it up by its key.
 | `otel_collector` | The cluster of the tracing endpoint, written with the `otel` provider. |
 | `jwks` | The cluster of the keys URL's host, written when `auth.jwt.keys` is an https URL. |
 | `browser-origins` | The one RBAC policy of each virtual host. |
+| `ask_unlisted:` | Followed by the environment's name, the name of the check of an environment that writes `ask_unlisted`, a filter off on every route but the environment's copies of the routes for an origin no list holds, which turn it on by this name. It keeps its decision in the filter state under this name and `.shadow`. |
+| `admitted-by-the-check` | The RBAC policy of each such copy of a route, which admits a request only when the environment's check answered `200`. |
 | `x-gateway-action`, `x-gateway-reports` | The question headers of an RPC route, read by the auth check. |
+| `x-gateway-question` | The question `origins.<environment name>.question` sends the environment's check. |
 | `x-gateway-timeout-ms` | The check's deadline in milliseconds. |
 
 One line of the generated file is meant for a tool to switch by editing the file as text: the default of the auth check.

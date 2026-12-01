@@ -1,0 +1,45 @@
+# What an environment that writes ask_unlisted adds to its copy of a route (unlistedRoutes in generate.go), merged into
+# the route as written.
+#
+# The copy takes only a request that carries an Origin none of the principals of the virtual host's RBAC rules admits
+# (virtual-host.yaml): every header matcher here must match (route_components.proto, RouteMatch.headers), and each but
+# the first is one of those principals inverted, written from the same lists. So an origin admitted without the key,
+# by a list or as one of the environment's own hosts, never takes the copy and is never put to the check, and an
+# origin refused without the key always does. A request with no Origin fails the first matcher.
+match:
+  headers:
+  - {name: origin, present_match: true}
+{{- range .SameOrigin}}
+  - {name: origin, string_match: {safe_regex: {regex: {{q .}}}}, invert_match: true}
+{{- end}}
+{{- range .Origins}}
+  - {name: origin, string_match: {exact: {{q .}}, ignore_case: true}, invert_match: true}
+{{- end}}
+{{- range .Patterns}}
+  - {name: origin, string_match: {safe_regex: {regex: {{q .}}}}, invert_match: true}
+{{- end}}
+# A route's own entry for a filter takes the place of its virtual host's (Envoy 1.40.2, http_filters.rst, "Route
+# specific config").
+typed_per_filter_config:
+  # The environment's check, which the listener's list writes as disabled, runs on the copy.
+  {{q .Check}}: {"@type": type.googleapis.com/envoy.config.route.v3.FilterConfig, config: {}}
+  # RBAC admits the request only when the check's decision is OK: in the filter state, its JSON starts with
+  # {"check_result":"OK" (ext_authz's ShadowDecision, written with the proto's own field names). An OK decision is
+  # the check's 200; a refusal, a 5xx and no answer in time are DENIED or ERROR, and a request the check never
+  # decided has no decision, so RBAC refuses each.
+  envoy.filters.http.rbac:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBACPerRoute
+    rbac:
+      rules:
+        action: ALLOW
+        policies:
+          admitted-by-the-check:
+            permissions: [{any: true}]
+            principals: [{filter_state: {key: {{q .Decision}}, string_match: {prefix: "{\"check_result\":\"OK\""}}}]
+  # Only an origin the check admitted reaches CORS on the copy, so CORS admits any origin there: it answers the
+  # preflight and sets Access-Control-Allow-Origin to the origin, as for a listed one. The other settings, methods,
+  # headers, max_age and forward_not_matching_preflights among them, are the virtual host's: the CORS filter takes
+  # each from the route's policy when it sets it, and from the virtual host's otherwise (cors_filter.cc).
+  envoy.filters.http.cors:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.CorsPolicy
+    allow_origin_string_match: [{safe_regex: {regex: ".*"}}]

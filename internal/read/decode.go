@@ -309,8 +309,7 @@ func (d *decoder) auth(root *tree.Node) *model.Auth {
 			d.Add(n.Pos, "%q is required here", key)
 		}
 	}
-	// The check's pattern for ask is one service name, one space and a path.
-	service, path, _ := strings.Cut(ask.Text, " ")
+	service, path := model.SplitAsk(ask.Text)
 	auth := &model.Auth{
 		Service:        model.Text{Value: service, Pos: ask.Pos},
 		Path:           path,

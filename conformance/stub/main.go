@@ -56,8 +56,10 @@ func serve(args []string) {
 	instance := flags.String("instance", "", "the instance the echo names, such as shop-1")
 	ports := flags.String("ports", "", "the ports to answer on, separated by commas")
 	state := flags.String("state", "/state", "the folder every backend shares, which remembers each x-stub-fail-first key")
-	// 3s is twice the full example's auth.timeout of 1500ms, so the proxy gives up on a check that hangs.
-	hang := flags.Duration("hang", 3*time.Second, "how long the auth check waits before it answers the token hang")
+	// 3s is twice the full example's auth.timeout of 1500ms, and three times the 1s the gateway waits for an origin
+	// check, so the proxy gives up on a check that hangs.
+	hang := flags.Duration("hang", 3*time.Second,
+		"how long the auth check waits before it answers the token hang, and the origin check the origin https://late.example")
 	flags.Parse(args)
 	if *service == "" || *instance == "" || *ports == "" || flags.NArg() > 0 {
 		usageError("serve needs -service, -instance and -ports, and nothing after them")

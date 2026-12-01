@@ -141,6 +141,7 @@ func readAnswer(reader *bufio.Reader, start time.Time) result {
 		got.err = fmt.Errorf("reading the answer: %w", err)
 		return got
 	}
+	got.body = string(data)
 	got.echo = readEcho(resp.Header.Get("content-type"), data)
 	got.stubError = resp.Header.Get("content-type") == "text/plain; charset=utf-8" &&
 		strings.HasPrefix(string(data), fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))

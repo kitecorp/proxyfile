@@ -291,8 +291,9 @@ func TestRenderProblems(t *testing.T) {
 		target          string // the request's Target, "" for envoy
 		// named is, when set, the name of the file beside the configuration that the generator of a target nginx
 		// declared for the row returns.
-		named string
-		want  []string
+		named   string
+		origins string // written to origins.json; testdata/origins.json when empty
+		want    []string
 	}{
 		// A generator names each file beside the configuration by a name alone, so a name that holds a folder is a bug
 		// in proxyfile, and no file is written outside the folder of -o.
@@ -323,13 +324,22 @@ func TestRenderProblems(t *testing.T) {
 				"g.yaml:6:5: the routes have an rpc entry, so rpc.methods, rpc.proto or --rpc-methods must list the RPC methods",
 				"origins-absent.json: the file cannot be read: no such file or directory",
 			}},
+		// An origins file's ask_unlisted names a service of the proxyfile, which render reads apart from the file, and is
+		// refused as the proxyfile's own origins are when the proxyfile does not declare it.
+		{name: "an origins file's origin check naming a service that is not declared", proxyfile: beside,
+			origins: "{\n" +
+				"  \"environments\": [\n" +
+				"    {\"name\": \"all\", \"hosts\": [\"localhost\"], \"ask_unlisted\": \"nobody /origin\"}\n" +
+				"  ]\n" +
+				"}\n",
+			want: []string{`origins.json:3:61: environment "all": the service "nobody" is not declared`}},
 	}
-	origins := testsupport.ReadFile(t, "testdata/origins.json")
+	defaultOrigins := string(testsupport.ReadFile(t, "testdata/origins.json"))
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
 			testsupport.WriteFile(t, filepath.Join(dir, "g.yaml"), c.proxyfile)
-			testsupport.WriteFile(t, filepath.Join(dir, "origins.json"), string(origins))
+			testsupport.WriteFile(t, filepath.Join(dir, "origins.json"), cmp.Or(c.origins, defaultOrigins))
 			if c.named != "" {
 				declareNginx(t, []generator.File{{Bytes: []byte("config\n")}, {Name: c.named, Bytes: []byte("script\n")}})
 			}

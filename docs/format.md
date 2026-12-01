@@ -6,20 +6,22 @@ names, the forms of sizes, times and percentages, the rules that compare keys wi
 [what 2.2 changes for a 2.1 file](#from-21-to-22).
 
 `examples/full/yaml/proxyfile.yaml` holds every key a proxyfile can have, with invented values, except `rpc.proto`,
-`envoy.tracing`, the `xray` provider, `hash.client` and the `nginx` and `haproxy` blocks, which take no key in this
-version. Other examples write the first four and what the full example writes one way only:
-`examples/partial/proto-methods` writes `rpc.proto`; `examples/tracing` the `xray` provider at `tracing` and, in
-`envoy-tracing/`, at `envoy.tracing`, where it gives the same `envoy.yaml`; `examples/balanced` and `examples/dns` the
-other ways to give a service its backends, `hash.client` among them; `examples/otel` a tracing endpoint by name; and
-`examples/jwt` a keys file and a route without the token check. `examples/partial` gives its methods three ways, each
-in a folder of its own: `yaml/proxyfile.yaml` with `--rpc-methods ../methods.json`, `hocon/Proxyfile` through
+`envoy.tracing`, the `xray` provider, `hash.client`, an environment's `ask_unlisted` and `question`, and the `nginx`
+and `haproxy` blocks, which take no key in this version. Other examples write the first four and what the full example
+writes one way only: `examples/partial/proto-methods` writes `rpc.proto`; `examples/tracing` the `xray` provider at
+`tracing` and, in `envoy-tracing/`, at `envoy.tracing`, where it gives the same `envoy.yaml`; `examples/balanced` and
+`examples/dns` the other ways to give a service its backends, `hash.client` among them; `examples/otel` a tracing
+endpoint by name; and `examples/jwt` a keys file and a route without the token check. `examples/partial` gives its
+methods three ways, each in a folder of its own: `yaml/proxyfile.yaml` with `--rpc-methods ../methods.json`, `hocon/Proxyfile` through
 `include required("../rpc-methods.conf")`, and `proto-methods/Proxyfile` through `rpc.proto` and the `.proto` files
-under `proto/`. `examples/grpc/yaml/proxyfile.yaml` turns `envoy.connect_bridge` off. Only `listen`, `services`,
-`origins` and `routes` are required. The rest is left out when you do not need it.
+under `proto/`. `examples/grpc/yaml/proxyfile.yaml` turns `envoy.connect_bridge` off. The conformance battery's
+[`unlisted-origins.yaml`](../conformance/testdata/unlisted-origins.yaml) writes `ask_unlisted` and `question`
+([An origin no list holds](origins.md#an-origin-no-list-holds)). Only `listen`, `services`, `origins` and `routes` are
+required. The rest is left out when you do not need it.
 
 ```yaml
 # yaml-language-server: $schema=../../../schema/proxyfile.schema.json
-# Every key but rpc.proto, envoy.tracing, the xray provider, hash.client, nginx and haproxy, with invented values.
+# Every key but rpc.proto, envoy.tracing, the xray provider, hash.client, origins.<environment name>.ask_unlisted and question, nginx and haproxy, with invented values.
 listen: 10000
 admin: 9901
 tls:

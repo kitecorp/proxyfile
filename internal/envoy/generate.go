@@ -7,6 +7,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -34,29 +35,43 @@ var fragments embed.FS
 var connectStatus string
 
 // The filters, in order: set_metadata, the header mutation (Vary on every answer, and each RPC route's question for the
-// check), the RBAC refusal of a foreign browser origin, CORS, the rate limit (with a rate_limit), the token filter
-// (with auth.jwt), ext_authz (with auth.ask), the Lua filter that corrects the status of the bridge's errors and the
-// Connect-gRPC bridge (both with envoy.connect_bridge), the router. A foreign origin is refused before ext_authz could
-// call the check; a browser's preflight carries no authorization, because it sends only the names of the request's own
-// headers (the Fetch standard, "CORS-preflight fetch"), and it is answered before the token filter and ext_authz in
-// any case. A request over a limit is refused before its token is verified and before ext_authz could call the check,
-// and a token is verified before the check is asked (measured on Envoy 1.40.2); the limit also runs before the bridge,
-// which removes the connect-protocol-version header the Connect answer to it is matched on
-// (connect_grpc_bridge/filter.cc).
+// check), the check of each environment that writes ask_unlisted, the RBAC refusal of a foreign browser origin, CORS,
+// the rate limit (with a rate_limit), the token filter (with auth.jwt), ext_authz (with auth.ask), the Lua filter that
+// corrects the status of the bridge's errors and the Connect-gRPC bridge (both with envoy.connect_bridge), the router.
+// An origin no list holds is put to its environment's check before RBAC, which reads the check's answer
+// (filter-unlisted-origin.yaml). A foreign origin is refused before ext_authz could call the check; a browser's
+// preflight carries no authorization, because it sends only the names of the request's own headers (the Fetch
+// standard, "CORS-preflight fetch"), and it is answered before the token filter and ext_authz in any case. A request
+// over a limit is refused before its token is verified and before ext_authz could call the check, and a token is
+// verified before the check is asked (measured on Envoy 1.40.2); the limit also runs before the bridge, which removes
+// the connect-protocol-version header the Connect answer to it is matched on (connect_grpc_bridge/filter.cc).
 var httpFilters = []struct {
 	fragment string
-	present  func(g *model.Gateway) bool // whether a gateway has the filter
+	// copies gives the fragment's data for each copy of the filter a gateway has, none when it has none, from the data
+	// every filter shares.
+	copies func(in generator.Input, shared data) []data
 }{
-	{"filter-set-metadata.yaml", hasAuth},
-	{"filter-header-mutation.yaml", always},
-	{"filter-rbac.yaml", always},
-	{"filter-cors.yaml", always},
-	{"filter-local-ratelimit.yaml", hasRateLimit},
-	{"filter-jwt-authn.yaml", hasJWT},
-	{"filter-ext-authz.yaml", hasAuth},
-	{"filter-lua.yaml", hasBridge},
-	{"filter-connect-bridge.yaml", hasBridge},
-	{"filter-router.yaml", always},
+	{"filter-set-metadata.yaml", once(hasAuth)},
+	{"filter-header-mutation.yaml", once(always)},
+	{"filter-unlisted-origin.yaml", unlistedChecks},
+	{"filter-rbac.yaml", once(always)},
+	{"filter-cors.yaml", once(always)},
+	{"filter-local-ratelimit.yaml", once(hasRateLimit)},
+	{"filter-jwt-authn.yaml", once(hasJWT)},
+	{"filter-ext-authz.yaml", once(hasAuth)},
+	{"filter-lua.yaml", once(hasBridge)},
+	{"filter-connect-bridge.yaml", once(hasBridge)},
+	{"filter-router.yaml", once(always)},
+}
+
+// once is the copies of a filter a gateway has at most one of, which present says it has, filled with the shared data.
+func once(present func(g *model.Gateway) bool) func(generator.Input, data) []data {
+	return func(in generator.Input, shared data) []data {
+		if !present(in.Gateway) {
+			return nil
+		}
+		return []data{shared}
+	}
 }
 
 func always(*model.Gateway) bool { return true }
@@ -99,19 +114,23 @@ func Generate(in generator.Input) ([]generator.File, error) {
 		clusters = append(clusters, b.fill("cluster.yaml", keysCluster(g)))
 	}
 	// Every virtual host holds the same routes, so they share one node, which the encoder writes out in full at each
-	// place.
+	// place; an environment that writes ask_unlisted holds them too, among routes of its own (unlistedRoutes).
 	sharedRoutes := sequence(b.routes(in)...)
 	var virtualHosts []*yaml.Node
 	for _, environment := range in.Origins.Environments {
+		routes := sharedRoutes
+		if environment.AskUnlisted != nil {
+			routes = b.unlistedRoutes(in, environment, sharedRoutes)
+		}
 		virtualHosts = append(virtualHosts,
-			b.fill("virtual-host.yaml", virtualHost(environment, in.Origins.CORS), splice{"routes", sharedRoutes}))
+			b.fill("virtual-host.yaml", virtualHost(environment, in.Origins.CORS), splice{"routes", routes}))
 	}
 	filterValues := data{"Namespace": g.Envoy.Namespace, "Check": check(g), "JWT": jwt(g), "Script": connectStatus,
 		"RateLimitNamespace": rateLimitNamespace(g.Envoy.Namespace), "Buckets": generator.Buckets(g)}
 	var filters []*yaml.Node
 	for _, filter := range httpFilters {
-		if filter.present(g) {
-			filters = append(filters, b.fill(filter.fragment, filterValues))
+		for _, values := range filter.copies(in, filterValues) {
+			filters = append(filters, b.fill(filter.fragment, values))
 		}
 	}
 	logs := []*yaml.Node{
@@ -355,8 +374,6 @@ func check(g *model.Gateway) data {
 	if a == nil {
 		return nil
 	}
-	service := g.Service(a.Service.Value)
-	port, _ := service.Port(model.HTTP)
 	// Under connection every connection the listener takes is of one scheme, which the check is told in place of the
 	// one the client wrote (filter-ext-authz.yaml); under forwarded it stays empty, and the request's own is told.
 	var connectionScheme string
@@ -366,12 +383,8 @@ func check(g *model.Gateway) data {
 			connectionScheme = "https"
 		}
 	}
-	return data{
-		// JoinHostPort writes an IPv6 address in brackets, as a URI needs it. ext_authz never sends the uri, so the first
-		// backend names it whatever the number of backends.
-		"URI":              "http://" + net.JoinHostPort(service.Addresses[0].Value, strconv.FormatInt(port.Number, 10)) + a.Path,
-		"Cluster":          service.Cluster(model.HTTP),
-		"Path":             a.Path,
+	values := asked(g, a.Service.Value, a.Path)
+	maps.Copy(values, data{
 		"Timeout":          model.FormatSeconds(a.Timeout.Millis),
 		"TimeoutMillis":    a.Timeout.Millis,
 		"Enabled":          a.Enabled,
@@ -381,7 +394,101 @@ func check(g *model.Gateway) data {
 		"Accept":           a.Accept,
 		"SendRequest":      a.SendRequest,
 		"ConnectionScheme": connectionScheme,
+	})
+	return values
+}
+
+// asked is the part of a check filter's data that names what it asks: the server_uri's uri and cluster, and the path.
+// The read rules have made the service a declared one with an http port. JoinHostPort writes an IPv6 address in
+// brackets, as a URI needs it. ext_authz never sends the uri, so the first backend names it whatever the number of
+// backends.
+func asked(g *model.Gateway, serviceName, path string) data {
+	service := g.Service(serviceName)
+	port, _ := service.Port(model.HTTP)
+	return data{
+		"URI":     "http://" + net.JoinHostPort(service.Addresses[0].Value, strconv.FormatInt(port.Number, 10)) + path,
+		"Cluster": service.Cluster(model.HTTP),
+		"Path":    path,
 	}
+}
+
+// unlistedCheck names the check filter of an environment that writes ask_unlisted. Filter names are unique in the
+// listener's list, and each environment's routes turn on their own check by this name.
+func unlistedCheck(environment origins.Environment) string {
+	return "ask_unlisted:" + environment.Name
+}
+
+// unlistedChecks is the data of the check filter of each environment that writes ask_unlisted, in the environments'
+// order: the service and the path it asks, the question, and the time it waits.
+func unlistedChecks(in generator.Input, _ data) []data {
+	var copies []data
+	for _, environment := range in.Origins.Environments {
+		ask := environment.AskUnlisted
+		if ask == nil {
+			continue
+		}
+		values := asked(in.Gateway, ask.Service.Value, ask.Path)
+		maps.Copy(values, data{"Name": unlistedCheck(environment), "Question": ask.Question,
+			"Timeout": model.FormatSeconds(model.UnlistedCheckMillis)})
+		copies = append(copies, values)
+	}
+	return copies
+}
+
+// unlistedRoutes is the route list of an environment that writes ask_unlisted: the refused route, then a copy of each
+// other route of shared that takes only a request from a browser origin the environment does not admit and asks the
+// environment's check about it (route-unlisted-origin.yaml), then the rest of shared as every virtual host holds it.
+// Envoy uses the first route that matches, so such a request takes the copy of the route it would take otherwise, and
+// any other request the route itself. The copies are filled anew, because the shared nodes are written at every place
+// that holds them.
+func (b *builder) unlistedRoutes(in generator.Input, environment origins.Environment, shared *yaml.Node) *yaml.Node {
+	values := virtualHost(environment, in.Origins.CORS)
+	values["Check"] = unlistedCheck(environment)
+	// ext_authz in shadow mode keeps its decision in the filter state under its own name and .shadow (ext_authz.proto,
+	// shadow_mode).
+	values["Decision"] = unlistedCheck(environment) + ".shadow"
+	copies := b.routes(in)[1:]
+	for _, route := range copies {
+		if err := merge(route, b.fill("route-unlisted-origin.yaml", values)); err != nil && b.err == nil {
+			b.err = fmt.Errorf("fragment route-unlisted-origin.yaml: %w", err)
+		}
+	}
+	return sequence(slices.Concat(shared.Content[:1], copies, shared.Content[1:])...)
+}
+
+// merge adds the mapping from to the mapping into: a key into lacks is added with its value, a list under a key both
+// hold gets from's items after its own, and a mapping under a key both hold is merged in turn. A scalar under a key
+// both hold is an error, so no part of a route is overwritten.
+func merge(into, from *yaml.Node) error {
+	if into == nil || from == nil || into.Kind != yaml.MappingNode || from.Kind != yaml.MappingNode {
+		return errors.New("only a mapping merges into a mapping")
+	}
+	for i := 0; i < len(from.Content); i += 2 {
+		key, value := from.Content[i], from.Content[i+1]
+		held := valueOf(into, key.Value)
+		switch {
+		case held == nil:
+			into.Content = append(into.Content, key, value)
+		case held.Kind == yaml.SequenceNode && value.Kind == yaml.SequenceNode:
+			held.Content = append(held.Content, value.Content...)
+		default:
+			if err := merge(held, value); err != nil {
+				return fmt.Errorf("%s: %w", key.Value, err)
+			}
+		}
+	}
+	return nil
+}
+
+// valueOf returns the value of key in a mapping node, or nil when the mapping does not hold the key. A mapping's
+// Content holds its keys and values in turn.
+func valueOf(mapping *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			return mapping.Content[i+1]
+		}
+	}
+	return nil
 }
 
 // jwt is the token filter's data, nil without auth.jwt. The authorization header carries the token after the Bearer

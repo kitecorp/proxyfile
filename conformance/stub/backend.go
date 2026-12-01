@@ -33,6 +33,8 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.grpc(w, r)
 	case b.service == "accounts" && r.URL.Path == "/auth/check":
 		b.check(w, r)
+	case b.service == "accounts" && r.URL.Path == "/auth/origin":
+		originCheck(w, r, b.hang)
 	default:
 		b.reply(w, r)
 	}

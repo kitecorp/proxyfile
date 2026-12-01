@@ -30,6 +30,10 @@ var (
 		Note: "not read: open-source nginx sends no check request (health_check is NGINX Plus's), so its passive check reads the service's own requests"}
 	nginxNoJWT = Support{Level: Refused,
 		Note: "nginx open source cannot verify a token (nginx Plus's auth_jwt); verify it in the service, or render it for envoy"}
+	// nginxNoUnlistedCheck is the declaration of an environment's ask_unlisted and its question: nginx decides an origin
+	// by a map before its locations, and this version's script asks no check before that decision.
+	nginxNoUnlistedCheck = Support{Level: Refused,
+		Note: "not written by this version's nginx generator; list the origin in origins or patterns, or render it for envoy"}
 	// The official images hold one tracer, ngx_otel_module, in the images tagged -otel, which exports OTLP alone (the
 	// modules folder of nginx 1.31.8-otel holds no other).
 	nginxNoXRay = Support{Level: Refused,
@@ -556,6 +560,8 @@ var nginxTarget = Target{Name: "nginx", Title: "nginx", Keys: map[string]Support
 	// request should take (the generator's longestMatchedOrigin).
 	"origins.<environment name>.patterns": {Level: Partial,
 		Note: "an Origin holding a comma is answered 403, where the Envoy output can match two Origin lines joined with a comma; an Origin longer than 8,192 bytes is not matched against the patterns, so one a pattern would take is refused"},
+	"origins.<environment name>.ask_unlisted": nginxNoUnlistedCheck,
+	"origins.<environment name>.question":     nginxNoUnlistedCheck,
 
 	"routes":       {Level: Supported},
 	"routes[].rpc": {Level: Supported},

@@ -108,6 +108,40 @@ func (b *backend) check(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// originCheck answers the check an environment puts a browser origin its lists do not hold to
+// (origins.<environment name>.ask_unlisted), at /auth/origin: 200 for the one origin it admits,
+// https://files.acme.example, asked the question browser-origin with no authorization header, and for any other origin
+// or question, or a request that carries the client's authorization, 401 with a JSON body and an x-origin-check header
+// of its own. So a row that wants the proxy's own 403 for a refused origin fails when the proxy passes the check's
+// denial on, a row that wants an origin never put to the check, a listed one or none, fails when the proxy asks it, as
+// no such origin is admitted here, and a row that sends the admitted origin with an authorization header fails when
+// the proxy passes the client's credential on to this check, which is asked about an origin, not a user.
+//
+// Two origins stand for a check that fails, which must admit no origin either: https://down.example gets 503, and
+// https://late.example gets 200 only after hang, past the 1 s the gateway waits for this check. Each answer carries
+// x-origin-check too, so a row also fails when the proxy passes on a header of the failed check's.
+func originCheck(w http.ResponseWriter, r *http.Request, hang time.Duration) {
+	switch origin := r.Header.Get("origin"); {
+	case origin == "https://down.example":
+		w.Header().Set("content-type", "application/json")
+		w.Header().Set("x-origin-check", "down")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, `{"down": "the check"}`)
+	case origin == "https://late.example":
+		time.Sleep(hang)
+		w.Header().Set("x-origin-check", "late")
+		w.WriteHeader(http.StatusOK)
+	case r.Header.Get("x-gateway-question") == "browser-origin" && origin == "https://files.acme.example" &&
+		r.Header.Values("authorization") == nil:
+		w.WriteHeader(http.StatusOK)
+	default:
+		w.Header().Set("content-type", "application/json")
+		w.Header().Set("x-origin-check", "refused")
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, `{"refused": "the origin"}`)
+	}
+}
+
 // allowed sets the headers of the check's allowing answer: two the full example's auth.accept admits, x-other, which
 // it does not, so the proxy must not pass it on to the service, and x-user-check set to report, a scenario reading it
 // back from the service's echo.

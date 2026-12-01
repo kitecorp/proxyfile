@@ -16,7 +16,7 @@ import (
 // wait beside the rest of their own scenario alone: a later scenario's quiet and burst count on nothing else reaching
 // the proxy meanwhile. The rate limit runs last, so the requests the scenarios before it send to its route come first,
 // and its quiet lets that route's bucket fill again before its burst.
-var scenarios = []scenario{routing, mutualTLS, cors, auth, toldScheme, timeout, retry, gRPC, paths, asWritten, offRoute, clientKeys, hash, tracing, tracingRetried, rateLimit, cost, backendLimits, traffic}
+var scenarios = []scenario{routing, mutualTLS, cors, unlisted, auth, toldScheme, timeout, retry, gRPC, paths, asWritten, offRoute, clientKeys, hash, tracing, tracingRetried, rateLimit, cost, backendLimits, traffic}
 
 // get is a GET over HTTP/1.1 to localhost, a host of the example's local environment.
 func get(path string) request {
@@ -1029,6 +1029,120 @@ func preflightFrom(origin string) request {
 // ownOriginKeys are what the two rows of the request's own origin depend on: hosts admits the origin, and origins,
 // which does not list it, leaves it without access-control-allow-origin.
 var ownOriginKeys = []string{"origins.<environment name>.hosts", "origins.<environment name>.origins"}
+
+// unlisted: a browser origin none of an environment's origins and patterns holds, which the environment puts to a
+// check of its own, ask_unlisted, asking it the environment's question, on the live environment's host,
+// api.example.com. The stub's origin check (stub/check.go, originCheck) admits checkAdmits alone, asked browser-origin,
+// and answers any other origin or question 401 with a JSON body and an x-origin-check header. An origin it admits gets
+// what a listed origin gets: its preflight answered with Access-Control-Allow-Origin, its request served with it, and
+// the auth check still asked after it, while the origin check is never sent the client's authorization. An origin it
+// refuses, or asked about which it answers 503 or not within the 1 s the gateway waits, gets the 403 Invalid CORS
+// request a refused origin gets without the key, as text/plain with no header of the check's, never the check's own
+// answer; a listed origin, an origin a pattern covers, an origin on one of the environment's own hosts, which is
+// admitted without the key, and a request with no Origin are never put to the check, which would refuse them; and an
+// environment that writes no ask_unlisted refuses an origin no list holds as before.
+var unlisted = scenario{name: "an origin no list holds",
+	exchanges: []exchange{
+		{name: "a preflight from an origin the check admits", keys: unlistedKeys,
+			send: request{proto: "http/1.1", method: "OPTIONS", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": checkAdmits, "access-control-request-method": "GET"}},
+			want: answer{status: 200, headers: map[string]string{"access-control-allow-origin": checkAdmits}}},
+		{name: "a request from an origin the check admits", keys: unlistedKeys,
+			send: request{proto: "http/1.1", method: "GET", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": checkAdmits}},
+			want: answer{status: 200, service: "shop", headers: map[string]string{"access-control-allow-origin": checkAdmits},
+				received: map[string]string{"origin": checkAdmits}}},
+		{name: "a request over HTTP/2 from an origin the check admits", keys: unlistedKeys,
+			send: request{proto: "h2", method: "GET", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": checkAdmits}},
+			want: answer{status: 200, service: "shop", headers: map[string]string{"access-control-allow-origin": checkAdmits}}},
+		{name: "a preflight from an origin the check refuses", keys: unlistedKeys,
+			send: request{proto: "http/1.1", method: "OPTIONS", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": checkRefuses, "access-control-request-method": "GET"}},
+			want: answer{status: 403, headers: refusedOrigin, ownBody: refusedOriginBody}},
+		{name: "a request from an origin the check refuses", keys: unlistedKeys,
+			send: request{proto: "http/1.1", method: "GET", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": checkRefuses}},
+			want: answer{status: 403, headers: refusedOrigin, ownBody: refusedOriginBody}},
+		// A check that fails admits no origin: a 5xx, and no answer within the 1 s the gateway waits, refuse the origin
+		// as the check's refusal does, with none of the failed check's headers. The late check would have answered 200,
+		// after the stub's hang of 3 s, so the answer comes at the gateway's 1 s, not at the check's.
+		{name: "a request from an origin whose check answers 503", keys: unlistedKeys,
+			send: request{proto: "http/1.1", method: "GET", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": checkDown}},
+			want: answer{status: 403, headers: refusedOrigin, ownBody: refusedOriginBody}},
+		{name: "a request from an origin whose check answers after the gateway stops waiting", keys: unlistedKeys,
+			send: request{proto: "http/1.1", method: "GET", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": checkLate}},
+			want: answer{status: 403, headers: refusedOrigin, ownBody: refusedOriginBody,
+				atLeast: 950 * time.Millisecond, below: 2950 * time.Millisecond}},
+		{name: "a preflight from a listed origin is not put to the check",
+			keys: slices.Concat(unlistedKeys, []string{"origins.<environment name>.origins"}),
+			send: request{proto: "http/1.1", method: "OPTIONS", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": "https://www.example.com", "access-control-request-method": "GET"}},
+			want: answer{status: 200, headers: map[string]string{"access-control-allow-origin": "https://www.example.com"}}},
+		{name: "a request from a listed origin is not put to the check",
+			keys: slices.Concat(unlistedKeys, []string{"origins.<environment name>.origins"}),
+			send: request{proto: "http/1.1", method: "GET", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": "https://www.example.com"}},
+			want: answer{status: 200, service: "shop", headers: map[string]string{"access-control-allow-origin": "https://www.example.com"}}},
+		// An origin the environment's pattern covers is admitted by that list, as a listed one is, so it is never put to
+		// the check, which would refuse it.
+		{name: "a request from an origin a pattern covers is not put to the check",
+			keys: slices.Concat(unlistedKeys, []string{"origins.<environment name>.patterns"}),
+			send: request{proto: "http/1.1", method: "GET", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": "https://shop.partner.example"}},
+			want: answer{status: 200, service: "shop", headers: map[string]string{"access-control-allow-origin": "https://shop.partner.example"}}},
+		// An origin on one of the environment's own hosts is admitted without a list today, with no
+		// Access-Control-Allow-Origin, and stays so: only an origin refused without the key is put to the check, which
+		// would refuse this one.
+		{name: "an origin on the environment's own host is admitted as without the key, not put to the check",
+			keys: slices.Concat(unlistedKeys, []string{"origins.<environment name>.hosts"}),
+			send: request{proto: "http/1.1", method: "GET", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": "https://api.example.com"}},
+			want: answer{status: 200, service: "shop", headers: map[string]string{"access-control-allow-origin": ""},
+				received: map[string]string{"origin": "https://api.example.com"}}},
+		{name: "a request with no Origin is not put to the check", keys: unlistedKeys,
+			send: request{proto: "http/1.1", method: "GET", host: "api.example.com", path: "/products/1"},
+			want: answer{status: 200, service: "shop", headers: map[string]string{"access-control-allow-origin": ""}}},
+		{name: "the auth check still decides a request from an origin the check admits",
+			keys: slices.Concat(unlistedKeys, []string{"auth.ask", "auth.only_with_header"}),
+			send: request{proto: "http/1.1", method: "GET", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": checkAdmits, "authorization": "Bearer deny-401"}},
+			want: answer{status: 401, headers: map[string]string{"access-control-allow-origin": checkAdmits}}},
+		// The origin check refuses a request that reaches it with an authorization header, so this row is served only
+		// when the client's credential, which the auth check reads, is kept from the origin check.
+		{name: "the origin check is not sent the client's authorization",
+			keys: slices.Concat(unlistedKeys, []string{"auth.ask", "auth.only_with_header"}),
+			send: request{proto: "http/1.1", method: "GET", host: "api.example.com", path: "/products/1",
+				headers: map[string]string{"origin": checkAdmits, "authorization": "Bearer allow"}},
+			want: answer{status: 200, service: "shop", headers: map[string]string{"access-control-allow-origin": checkAdmits}}},
+		{name: "an origin the check admits, to an environment that asks no check",
+			keys: slices.Concat(unlistedKeys, []string{"origins.<environment name>.hosts"}),
+			send: fromOrigin(checkAdmits),
+			want: answer{status: 403, headers: refusedOrigin, ownBody: refusedOriginBody}},
+	}}
+
+// unlistedKeys are what the rows of an origin no list holds depend on: the check the environment puts it to, and the
+// question that check is asked.
+var unlistedKeys = []string{"origins.<environment name>.ask_unlisted", "origins.<environment name>.question"}
+
+// checkAdmits is the one origin the stub's origin check admits, checkRefuses one it refuses, checkDown one it answers
+// 503, and checkLate one it answers 200 after the gateway stops waiting; none is on a list of the live environment, or
+// matches its patterns, in any file the rows run on.
+const (
+	checkAdmits  = "https://files.acme.example"
+	checkRefuses = "https://evil.example"
+	checkDown    = "https://down.example"
+	checkLate    = "https://late.example"
+)
+
+// refusedOrigin is what the answer to a refused origin carries, with the key as without it: the proxy's own text/plain,
+// with no Access-Control-Allow-Origin and none of the origin check's own headers, and refusedOriginBody its body, which
+// the Envoy output's listener writes (listener.yaml).
+var refusedOrigin = map[string]string{"access-control-allow-origin": "", "content-type": "text/plain", "x-origin-check": ""}
+
+const refusedOriginBody = "Invalid CORS request"
 
 // auth: every value measured on Envoy 1.40.2. The two denial rows assert that no x-envoy-upstream-service-time comes
 // with the check's answer: Envoy's client for the check adds it, and the header mutation filter removes it (without the

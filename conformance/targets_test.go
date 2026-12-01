@@ -62,6 +62,10 @@ var (
 	// nginx entry and each HAProxy entry run; it runs the rows of the scheme the check is told alone, as no other row is
 	// there for plain HTTP under connection.
 	connectionFile = file{label: "connection", proxyfile: "testdata/connection.yaml", scenarios: []string{toldScheme.name}}
+	// unlistedFile is the battery's file with an environment that puts a browser origin no list holds to a check of its
+	// own, which only Envoy's entry runs, as the nginx and HAProxy generators refuse the key; it runs the rows of that
+	// scenario alone.
+	unlistedFile = file{label: "unlisted-origins", proxyfile: "testdata/unlisted-origins.yaml", scenarios: []string{unlisted.name}}
 )
 
 // haproxyLimitsFile is the battery's file for HAProxy's connection limit, which Envoy's entry and each HAProxy entry
@@ -110,6 +114,7 @@ func targets(t testing.TB) []target {
 			tracingByNameFile,
 			limitsFile,
 			connectionFile,
+			unlistedFile,
 		},
 		image: image,
 		// Envoy writes its log lines to stdout every 10 s by default; every 100 ms, a row that reads them (answer.logged)

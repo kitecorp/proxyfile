@@ -167,6 +167,18 @@ type Auth struct {
 	SendRequest    bool // send_request: true, which tells the check the request's path, method, scheme and host
 }
 
+// SplitAsk splits a value the check's pattern for a service and a path accepted, auth.ask's or an environment's
+// ask_unlisted: one service name, one space and the path.
+func SplitAsk(text string) (service, path string) {
+	service, path, _ = strings.Cut(text, " ")
+	return service, path
+}
+
+// UnlistedCheckMillis is how long the gateway waits for the check an environment's ask_unlisted names. The key takes
+// no time of its own, and a browser's preflight waits on the check, so the wait is short; an origin the check has not
+// answered by then is refused.
+const UnlistedCheckMillis = 1000
+
 // JWT is auth.jwt: the proxy verifies a signed token on each request itself.
 type JWT struct {
 	Issuer    string

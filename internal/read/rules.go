@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/kitecorp/proxyfile/v2/internal/model"
+	"github.com/kitecorp/proxyfile/v2/internal/origins"
 )
 
 // rules holds the checks no single key can fail: a name that must match a declaration, two entries that clash, and
@@ -137,6 +138,19 @@ func (r *rules) route(route *model.Route, earlier []*model.Route) {
 	if _, err := regexp.Compile(route.Value.Value); err != nil {
 		r.Add(route.Value.Pos, "route %q: the pattern does not compile: %v", name, err)
 	}
+}
+
+// OriginChecks refuses an environment's ask_unlisted that names a service that is not declared or has no http port,
+// as auth.ask is refused. It reads the origins apart from the proxyfile, because an origins file holds them when
+// "origins" names one, and render.Read reads that file after the proxyfile.
+func OriginChecks(g *model.Gateway, file *origins.File) []model.Problem {
+	r := rules{g: g}
+	for _, environment := range file.Environments {
+		if check := environment.AskUnlisted; check != nil {
+			r.service(fmt.Sprintf("environment %q:", environment.Name), check.Service, model.HTTP)
+		}
+	}
+	return r.Sorted()
 }
 
 // service reports a reference to a service that is not declared, or that has no port for the protocol the

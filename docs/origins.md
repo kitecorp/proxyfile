@@ -11,23 +11,25 @@ part, so a local setup may reach the gateway on any port. A browser request is a
 - its `Origin` is in the environment's `origins` or matches one of its `patterns`.
 
 Any other browser origin is refused with `403`, preflights, requests and WebSocket upgrades alike, before CORS, the auth
-check or any service sees it. For an admitted origin the gateway answers every preflight itself, so none reaches a
-service or the check.
+check or any service sees it, unless the environment puts it to a check of its own
+([An origin no list holds](#an-origin-no-list-holds)). For an admitted origin the gateway answers every preflight
+itself, so none reaches a route's service or the auth check; the preflight of an origin no list holds reaches only the
+environment's own check, when it writes one.
 
-Only an origin that `origins` or `patterns` holds gets `Access-Control-Allow-Origin` and
-`Access-Control-Expose-Headers`. To such an origin every answer, its preflight's included, carries
-`Access-Control-Allow-Origin` with that origin, and `Access-Control-Expose-Headers` when `expose_headers` is written,
-replacing any the service sent. An origin on one of the environment's own hosts that neither holds is admitted without
-those two headers, also when its host and port are the request's own `Host`: its requests reach the service, and its
-preflight is answered `200` with `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers` and
-`Access-Control-Max-Age` from `cors` but no `Access-Control-Allow-Origin`, so a browser does not act on them (the Fetch
-standard, "CORS check"). A browser needs no CORS header for a page's own origin, which it sends with some requests,
-such as a `POST`, so the gateway admits it. A page on another port or scheme of the same host is another origin to the
-browser, which refuses an answer without `Access-Control-Allow-Origin`; to let it read answers, write its origin in
-`origins` or `patterns`. Measured on Envoy 1.40.2 with the full example's `live` environment and `cors`:
-`https://www.example.com` to `api.example.com`, listed in `origins`, got both headers on its request and its preflight;
-`https://api.example.org` to `api.example.org`, and `https://api.example.org:8443` to `api.example.org:8443`, in
-neither list, got neither, and their preflights carried the other three.
+Only an origin that `origins` or `patterns` holds, or that the environment's own check admits, gets
+`Access-Control-Allow-Origin` and `Access-Control-Expose-Headers`. To such an origin every answer, its preflight's
+included, carries `Access-Control-Allow-Origin` with that origin, and `Access-Control-Expose-Headers` when
+`expose_headers` is written, replacing any the service sent. An origin on one of the environment's own hosts that
+neither holds is admitted without those two headers, also when its host and port are the request's own `Host`: its
+requests reach the service, and its preflight is answered `200` with `Access-Control-Allow-Methods`,
+`Access-Control-Allow-Headers` and `Access-Control-Max-Age` from `cors` but no `Access-Control-Allow-Origin`, so a
+browser does not act on them (the Fetch standard, "CORS check"). A browser needs no CORS header for a page's own origin,
+which it sends with some requests, such as a `POST`, so the gateway admits it. A page on another port or scheme of the
+same host is another origin to the browser, which refuses an answer without `Access-Control-Allow-Origin`; to let it
+read answers, write its origin in `origins` or `patterns`. Measured on Envoy 1.40.2 with the full example's `live`
+environment and `cors`: `https://www.example.com` to `api.example.com`, listed in `origins`, got both headers on its
+request and its preflight; `https://api.example.org` to `api.example.org`, and `https://api.example.org:8443` to
+`api.example.org:8443`, in neither list, got neither, and their preflights carried the other three.
 
 The `max_age` lets a browser keep an admitted preflight, so an origin removed from the file may keep working that long
 in a browser that cached its preflight.
@@ -42,7 +44,43 @@ Each list is sorted in byte order and holds no value twice, so adding or removin
 | `origins.<environment name>.hosts` | The host names the environment serves, without a port. | Required. A list; each item is text. Not empty. Lower-case host names, such as `api.example.com`. No host is in two environments. | core |
 | `origins.<environment name>.origins` | The browser origins admitted exactly, each scheme://host\[:port\]. | A list; each item is text. Lower case, `http` or `https`, no path. | core |
 | `origins.<environment name>.patterns` | The browser origins admitted by pattern, where \* matches any run of characters. | A list; each item is text. A `*` matches dots too. Each is `scheme://host[:port]` with at least one `*`. | core |
+| `origins.<environment name>.ask_unlisted` | The service and the path asked about a browser origin that neither origins nor patterns holds, and that is not on one of the hosts; an origin it admits is answered as a listed one. | A service and a path, such as accounts /check. The service needs an `http` port. It is asked before CORS, and sent the `Origin` and `question`: its `200` admits the origin, and any other answer, or none within `1s`, refuses it with the `403` a foreign origin gets. An origin a list or a host admits is never asked about. | core |
+| `origins.<environment name>.question` | The question sent to the check ask\_unlisted names, in x-gateway-question. | Letters, digits, dots, - and \_. Needs `ask_unlisted`. Without it the check is sent no `x-gateway-question`. | core |
 <!-- /keys -->
+
+## An origin no list holds
+
+A gateway whose customers bring their own domains cannot list every origin. `ask_unlisted` names a service of the
+gateway and the path it is asked at, written as `auth.ask` is, and `question` what it is asked:
+
+```yaml
+origins:
+  live:
+    hosts: [api.example.com]
+    origins: ["https://www.example.com"]
+    ask_unlisted: accounts /auth/origin
+    question: browser-origin
+```
+
+A browser request to `live` whose `Origin` is in neither list, and is not on one of the environment's hosts, is then
+put to that service before CORS instead of being refused. The gateway sends it a request at the path, with the
+`Origin` and, when `question` is written, `x-gateway-question` set to it. Like the auth check's, that request carries
+the client's `Host` and method and `Content-Length: 0`, never the client's path or query, and here never its
+`Authorization` either: the service is asked about an origin, not a user. The service answers:
+
+- `200` to admit the origin. The request is then answered as one from a listed origin: its preflight gets `200` with
+  `Access-Control-Allow-Origin` set to the origin and the rest of `cors`, and any other request goes on to the auth
+  check, when `auth.ask` is written, and to its service, and its answer carries `Access-Control-Allow-Origin`, a
+  denial of the auth check's too.
+- Anything else to refuse it: the client gets the `403` `Invalid CORS request` a foreign origin gets without the key,
+  with none of the service's status, headers or body. A `5xx`, and no answer within `1s`, refuse the origin too.
+
+An origin a list or a host admits, and a request with no `Origin`, are never put to the service, and an environment
+that writes no `ask_unlisted` refuses every origin its lists and hosts do not admit, as before. The gateway keeps no
+answer: each request from such an origin asks the service again, and a browser keeps an admitted preflight for
+`max_age`, as it does a listed origin's. Measured on Envoy 1.40.2, by the scenario "an origin no list holds" of the
+[conformance battery](conformance.md). The nginx and HAProxy generators of this version refuse both keys
+([Portability](portability.md)).
 
 ## The origins file
 
@@ -98,4 +136,6 @@ like this:
 | `environments[].hosts` | The host names the environment serves, without a port. | Required. A list; each item is text. Not empty. Lower-case host names, such as `api.example.com`. No host is in two environments. | core |
 | `environments[].origins` | The browser origins admitted exactly, each scheme://host\[:port\]. | A list; each item is text. Lower case, `http` or `https`, no path. | core |
 | `environments[].patterns` | The browser origins admitted by pattern, where \* matches any run of characters. | A list; each item is text. A `*` matches dots too. Each is `scheme://host[:port]` with at least one `*`. | core |
+| `environments[].ask_unlisted` | The service and the path asked about a browser origin that neither origins nor patterns holds, and that is not on one of the hosts; an origin it admits is answered as a listed one. | A service and a path, such as accounts /check. The service needs an `http` port. It is asked before CORS, and sent the `Origin` and `question`: its `200` admits the origin, and any other answer, or none within `1s`, refuses it with the `403` a foreign origin gets. An origin a list or a host admits is never asked about. | core |
+| `environments[].question` | The question sent to the check ask\_unlisted names, in x-gateway-question. | Letters, digits, dots, - and \_. Needs `ask_unlisted`. Without it the check is sent no `x-gateway-question`. | core |
 <!-- /keys -->

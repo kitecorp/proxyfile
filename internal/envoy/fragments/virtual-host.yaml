@@ -1,7 +1,8 @@
 # One virtual host per environment of the origins, written in the proxyfile or in an origins file. Each key of
 # typed_per_filter_config names an http filter by its name in the listener's list (Envoy 1.40.2, http_filters.rst,
 # "Route specific config"). No route sets its own for these two filters, so these settings hold for every route of
-# the virtual host.
+# the virtual host, but the copies an environment that writes ask_unlisted adds for an origin no list holds, which set
+# both (route-unlisted-origin.yaml).
 name: {{q .Name}}
 domains: [{{range $i, $host := .Hosts}}{{if $i}}, {{end}}{{q $host}}{{end}}]
 typed_per_filter_config:
