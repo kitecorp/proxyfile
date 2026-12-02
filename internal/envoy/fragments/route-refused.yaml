@@ -10,6 +10,15 @@
 # 1.33.14 or with the setting false, this route answers 400 to that spelling too. It writes %2e%2e; out as ..; without
 # resolving it either way. A ; escaped twice, a ; on any other segment and the query pass. The route is not auth off,
 # so the token filter and the check still run before its 400.
+#
+# In an environment that writes ask_unlisted, the route turns off the check of an origin no list holds, which its
+# virtual host turns on (virtual-host.yaml): RBAC refuses such an origin on this route unasked, as without the key, so
+# the check is never asked about a path the route answers 400 in any case. Every other virtual host shares one copy of
+# the route without the entry.
 name: "refused:dot-segment-with-parameter"
 match: {safe_regex: {regex: ".*/\\.\\.?(?:;|%3[Bb]).*"}}
 direct_response: {status: 400}
+{{- with .Check}}
+typed_per_filter_config:
+  {{q .}}: {"@type": type.googleapis.com/envoy.config.route.v3.FilterConfig, disabled: true}
+{{- end}}

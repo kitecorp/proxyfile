@@ -2,7 +2,8 @@
 # (origins.<environment name>.ask_unlisted): the live environment of examples/full, api.example.com admitting
 # https://www.example.com by its list and https://*.partner.example by a pattern, asks accounts at /auth/origin about
 # any other origin, with the question browser-origin, and the stub's origin check admits https://files.acme.example
-# alone, and only when it is not sent an authorization header; it answers https://down.example 503 and
+# and http://files.acme.example, and https://api.example.com:8443, live's own host on another port, alone, and only
+# when it is not sent an authorization header; it answers https://down.example 503 and
 # https://late.example too late. The pattern covers no origin a row puts to the check, nor the environment's own host. The auth check runs after it, under deny, asked of a request with an authorization
 # header. The local environment asks no check, so an origin its hosts do not serve is refused there as without the
 # key. It runs the scenario of an origin no list holds alone, and only Envoy's entry runs it: the nginx and HAProxy

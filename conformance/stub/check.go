@@ -109,8 +109,11 @@ func (b *backend) check(w http.ResponseWriter, r *http.Request) {
 }
 
 // originCheck answers the check an environment puts a browser origin its lists do not hold to
-// (origins.<environment name>.ask_unlisted), at /auth/origin: 200 for the one origin it admits,
-// https://files.acme.example, asked the question browser-origin with no authorization header, and for any other origin
+// (origins.<environment name>.ask_unlisted), at /auth/origin: 200 for the three origins it admits,
+// https://files.acme.example, the same host over http, http://files.acme.example, so a row shows that an admitted
+// origin of either scheme gets the proxy's answer to an admitted origin, and https://api.example.com:8443, the battery
+// file's own host on another port, which the proxy must put to the check as it puts an origin no list holds, each asked
+// the question browser-origin with no authorization header, and for any other origin
 // or question, or a request that carries the client's authorization, 401 with a JSON body and an x-origin-check header
 // of its own. So a row that wants the proxy's own 403 for a refused origin fails when the proxy passes the check's
 // denial on, a row that wants an origin never put to the check, a listed one or none, fails when the proxy asks it, as
@@ -131,7 +134,9 @@ func originCheck(w http.ResponseWriter, r *http.Request, hang time.Duration) {
 		time.Sleep(hang)
 		w.Header().Set("x-origin-check", "late")
 		w.WriteHeader(http.StatusOK)
-	case r.Header.Get("x-gateway-question") == "browser-origin" && origin == "https://files.acme.example" &&
+	case r.Header.Get("x-gateway-question") == "browser-origin" &&
+		(origin == "https://files.acme.example" || origin == "http://files.acme.example" ||
+			origin == "https://api.example.com:8443") &&
 		r.Header.Values("authorization") == nil:
 		w.WriteHeader(http.StatusOK)
 	default:

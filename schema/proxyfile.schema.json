@@ -472,7 +472,7 @@
             "description": "One environment: its hosts and the browser origins it admits.",
             "properties": {
               "ask_unlisted": {
-                "description": "The service and the path asked about a browser origin that neither origins nor patterns holds, and that is not on one of the hosts; an origin it admits is answered as a listed one.",
+                "description": "The service and the path asked about a browser origin that neither origins nor patterns holds, and that is not the own origin of one of the hosts, on https at the default port; an origin it admits is answered as a listed one, but null, which gets no Access-Control-Allow-Origin.",
                 "pattern": "^[a-z][a-z0-9-]* /[^\\t\\n\\f\\r ]*$",
                 "type": "string"
               },

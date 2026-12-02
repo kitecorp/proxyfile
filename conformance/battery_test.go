@@ -445,6 +445,17 @@ func sendRepeated(w *world, e exchange, l literal, requests *[]sentRequest) []st
 		}
 		mark = w.logMark()
 	}
+	asksBefore := 0
+	var asksDifferences []string
+	if l.want.asked != nil {
+		if e.overlap {
+			panic(fmt.Sprintf("exchange %q counts the origin check's questions, which a row beside it could ask too, so it must not overlap", e.name))
+		}
+		var err error
+		if asksBefore, err = w.originAsks(); err != nil {
+			asksDifferences = []string{fmt.Sprintf("reading the origin check's questions before the row: %v", err)}
+		}
+	}
 	for i := 1; i <= count; i++ {
 		r := e.send
 		if e.alternate != nil && i%2 == 0 {
@@ -503,6 +514,12 @@ func sendRepeated(w *world, e exchange, l literal, requests *[]sentRequest) []st
 	}
 	if p := l.want.lineAfter; p != nil && !w.lineAfter(mark, p) {
 		differences = append(differences, fmt.Sprintf("logged: no line the proxy wrote after the row began matches %s", p))
+	}
+	if want := l.want.asked; want != nil {
+		if asksDifferences == nil {
+			asksDifferences = w.askedSince(asksBefore, *want)
+		}
+		differences = append(differences, asksDifferences...)
 	}
 	differences = append(differences, bothSeen(l.also, sawWant, sawAlso)...)
 	if len(instances) > 1 || instances["no service"] > 0 {

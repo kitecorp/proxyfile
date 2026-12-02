@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -22,6 +23,10 @@ import (
 type backend struct {
 	service, instance, state string
 	hang                     time.Duration
+	// originAsks counts the questions the origin check at /auth/origin has received, which the battery reads at
+	// /stub/origin-asks (world.originAsks): an origin RBAC admits with or without the check's decision is answered the
+	// same either way, so only the count shows whether the proxy put it to the check.
+	originAsks atomic.Int64
 }
 
 func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +39,12 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case b.service == "accounts" && r.URL.Path == "/auth/check":
 		b.check(w, r)
 	case b.service == "accounts" && r.URL.Path == "/auth/origin":
+		// Counted as it arrives, before the answer, so once the proxy has the check's answer the count holds the
+		// question, and a question the proxy stopped waiting for is counted too.
+		b.originAsks.Add(1)
 		originCheck(w, r, b.hang)
+	case b.service == "accounts" && r.URL.Path == "/stub/origin-asks":
+		io.WriteString(w, strconv.FormatInt(b.originAsks.Load(), 10))
 	default:
 		b.reply(w, r)
 	}

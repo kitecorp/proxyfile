@@ -38,7 +38,8 @@ var connectStatus string
 // check), the check of each environment that writes ask_unlisted, the RBAC refusal of a foreign browser origin, CORS,
 // the rate limit (with a rate_limit), the token filter (with auth.jwt), ext_authz (with auth.ask), the Lua filter that
 // corrects the status of the bridge's errors and the Connect-gRPC bridge (both with envoy.connect_bridge), the router.
-// An origin no list holds is put to its environment's check before RBAC, which reads the check's answer
+// An origin no list holds is put to its environment's check before RBAC, which reads the check's answer; the check is
+// written once for the environment and turned on by its virtual host, never once for each route
 // (filter-unlisted-origin.yaml). A foreign origin is refused before ext_authz could call the check; a browser's
 // preflight carries no authorization, because it sends only the names of the request's own headers (the Fetch
 // standard, "CORS-preflight fetch"), and it is answered before the token filter and ext_authz in any case. A request
@@ -114,13 +115,14 @@ func Generate(in generator.Input) ([]generator.File, error) {
 		clusters = append(clusters, b.fill("cluster.yaml", keysCluster(g)))
 	}
 	// Every virtual host holds the same routes, so they share one node, which the encoder writes out in full at each
-	// place; an environment that writes ask_unlisted holds them too, among routes of its own (unlistedRoutes).
+	// place. An environment that writes ask_unlisted holds them after a refused route of its own, which turns its check
+	// off (route-refused.yaml); the check is turned on once, for the whole virtual host (virtual-host.yaml).
 	sharedRoutes := sequence(b.routes(in)...)
 	var virtualHosts []*yaml.Node
 	for _, environment := range in.Origins.Environments {
 		routes := sharedRoutes
 		if environment.AskUnlisted != nil {
-			routes = b.unlistedRoutes(in, environment, sharedRoutes)
+			routes = sequence(slices.Concat([]*yaml.Node{b.refused(unlistedCheck(environment))}, sharedRoutes.Content[1:])...)
 		}
 		virtualHosts = append(virtualHosts,
 			b.fill("virtual-host.yaml", virtualHost(environment, in.Origins.CORS), splice{"routes", routes}))
@@ -284,7 +286,7 @@ func health(service model.Service, protocol model.Protocol) data {
 func (b *builder) routes(in generator.Input) []*yaml.Node {
 	g := in.Gateway
 	// The refusal of a dot segment with a parameter comes first, so no route of the file takes such a path.
-	routes := []*yaml.Node{b.fill("route-refused.yaml", nil)}
+	routes := []*yaml.Node{b.refused("")}
 	for _, route := range g.Routes {
 		if route.RPC != nil {
 			for _, r := range in.RPC {
@@ -319,6 +321,13 @@ func (b *builder) routes(in generator.Input) []*yaml.Node {
 		}, splice{"action", b.action(g, service, model.HTTP, route.Rewrite, route.Retries)}))
 	}
 	return routes
+}
+
+// refused is the route that refuses a dot segment with a parameter (route-refused.yaml). With check, the name of an
+// environment's check of an origin no list holds, it turns that check off; with "", it is the route every virtual
+// host without the check holds.
+func (b *builder) refused(check string) *yaml.Node {
+	return b.fill("route-refused.yaml", data{"Check": check})
 }
 
 // decorator is the name of a route's span: the route's name with otel, "" otherwise. With OpenTelemetry Envoy names
@@ -413,13 +422,14 @@ func asked(g *model.Gateway, serviceName, path string) data {
 }
 
 // unlistedCheck names the check filter of an environment that writes ask_unlisted. Filter names are unique in the
-// listener's list, and each environment's routes turn on their own check by this name.
+// listener's list, and the environment's virtual host turns on its own check by this name.
 func unlistedCheck(environment origins.Environment) string {
 	return "ask_unlisted:" + environment.Name
 }
 
 // unlistedChecks is the data of the check filter of each environment that writes ask_unlisted, in the environments'
-// order: the service and the path it asks, the question, and the time it waits.
+// order: the service and the path it asks, the question, the time it waits, and what the environment admits without
+// asking, which the check's matcher skips.
 func unlistedChecks(in generator.Input, _ data) []data {
 	var copies []data
 	for _, environment := range in.Origins.Environments {
@@ -428,67 +438,12 @@ func unlistedChecks(in generator.Input, _ data) []data {
 			continue
 		}
 		values := asked(in.Gateway, ask.Service.Value, ask.Path)
+		maps.Copy(values, admitted(environment))
 		maps.Copy(values, data{"Name": unlistedCheck(environment), "Question": ask.Question,
 			"Timeout": model.FormatSeconds(model.UnlistedCheckMillis)})
 		copies = append(copies, values)
 	}
 	return copies
-}
-
-// unlistedRoutes is the route list of an environment that writes ask_unlisted: the refused route, then a copy of each
-// other route of shared that takes only a request from a browser origin the environment does not admit and asks the
-// environment's check about it (route-unlisted-origin.yaml), then the rest of shared as every virtual host holds it.
-// Envoy uses the first route that matches, so such a request takes the copy of the route it would take otherwise, and
-// any other request the route itself. The copies are filled anew, because the shared nodes are written at every place
-// that holds them.
-func (b *builder) unlistedRoutes(in generator.Input, environment origins.Environment, shared *yaml.Node) *yaml.Node {
-	values := virtualHost(environment, in.Origins.CORS)
-	values["Check"] = unlistedCheck(environment)
-	// ext_authz in shadow mode keeps its decision in the filter state under its own name and .shadow (ext_authz.proto,
-	// shadow_mode).
-	values["Decision"] = unlistedCheck(environment) + ".shadow"
-	copies := b.routes(in)[1:]
-	for _, route := range copies {
-		if err := merge(route, b.fill("route-unlisted-origin.yaml", values)); err != nil && b.err == nil {
-			b.err = fmt.Errorf("fragment route-unlisted-origin.yaml: %w", err)
-		}
-	}
-	return sequence(slices.Concat(shared.Content[:1], copies, shared.Content[1:])...)
-}
-
-// merge adds the mapping from to the mapping into: a key into lacks is added with its value, a list under a key both
-// hold gets from's items after its own, and a mapping under a key both hold is merged in turn. A scalar under a key
-// both hold is an error, so no part of a route is overwritten.
-func merge(into, from *yaml.Node) error {
-	if into == nil || from == nil || into.Kind != yaml.MappingNode || from.Kind != yaml.MappingNode {
-		return errors.New("only a mapping merges into a mapping")
-	}
-	for i := 0; i < len(from.Content); i += 2 {
-		key, value := from.Content[i], from.Content[i+1]
-		held := valueOf(into, key.Value)
-		switch {
-		case held == nil:
-			into.Content = append(into.Content, key, value)
-		case held.Kind == yaml.SequenceNode && value.Kind == yaml.SequenceNode:
-			held.Content = append(held.Content, value.Content...)
-		default:
-			if err := merge(held, value); err != nil {
-				return fmt.Errorf("%s: %w", key.Value, err)
-			}
-		}
-	}
-	return nil
-}
-
-// valueOf returns the value of key in a mapping node, or nil when the mapping does not hold the key. A mapping's
-// Content holds its keys and values in turn.
-func valueOf(mapping *yaml.Node, key string) *yaml.Node {
-	for i := 0; i+1 < len(mapping.Content); i += 2 {
-		if mapping.Content[i].Value == key {
-			return mapping.Content[i+1]
-		}
-	}
-	return nil
 }
 
 // jwt is the token filter's data, nil without auth.jwt. The authorization header carries the token after the Bearer
@@ -541,27 +496,53 @@ type splice struct {
 
 // virtualHost is the data of one environment's virtual host. The RBAC principals and the CORS list take the
 // environment's origins and patterns from the same lists, so CORS admits no origin RBAC refuses. RBAC also admits an
-// origin on one of the environment's own hosts (SameOriginRegex), which the CORS list does not hold.
+// origin of the environment's own hosts: without ask_unlisted on either scheme and any port (SameOriginRegex), which
+// the CORS list does not hold; with it only the own origin (OwnOriginRegex), which the list holds. With ask_unlisted,
+// Check names the environment's check, which the virtual host turns on, and Decision the filter state RBAC reads its
+// answer from; both are "" without it, which writes neither, nor the CORS matcher of every origin with a scheme.
 func virtualHost(environment origins.Environment, cors origins.CORS) data {
+	values := admitted(environment)
+	maps.Copy(values, data{
+		"Name":          environment.Name,
+		"Hosts":         environment.Hosts,
+		"AllowMethods":  cors.AllowMethods,
+		"AllowHeaders":  cors.AllowHeaders,
+		"ExposeHeaders": cors.ExposeHeaders,
+		"MaxAge":        cors.MaxAge,
+		"Check":         "",
+		"Decision":      "",
+	})
+	if environment.AskUnlisted != nil {
+		check := unlistedCheck(environment)
+		// ext_authz in shadow mode keeps its decision in the filter state under its own name and .shadow
+		// (ext_authz.proto, shadow_mode).
+		values["Check"], values["Decision"] = check, check+".shadow"
+	}
+	return values
+}
+
+// admitted is what an environment admits without asking any check, each as its matcher reads it: an origin of one of
+// its hosts (SameOrigin, a regex for each host), one its list holds (Origins, compared without case) and one a pattern
+// covers (Patterns, a regex for each pattern). The RBAC principals and the CORS list of its virtual host, and the
+// matcher of its check of an origin no list holds, are each written from it, so the check is skipped for exactly the
+// origins RBAC admits by itself.
+func admitted(environment origins.Environment) data {
+	// With ask_unlisted the CORS list holds every origin RBAC lets past it (virtual-host.yaml), so an origin admitted
+	// without asking gets Access-Control-Allow-Origin: only the exact own origin may be, and another scheme or port of
+	// a host is asked about.
+	ownOrigin := origins.SameOriginRegex
+	if environment.AskUnlisted != nil {
+		ownOrigin = origins.OwnOriginRegex
+	}
 	sameOrigin := make([]string, len(environment.Hosts))
 	for i, host := range environment.Hosts {
-		sameOrigin[i] = origins.SameOriginRegex(host)
+		sameOrigin[i] = ownOrigin(host)
 	}
 	patterns := make([]string, len(environment.Patterns))
 	for i, pattern := range environment.Patterns {
 		patterns[i] = origins.PatternRegex(pattern)
 	}
-	return data{
-		"Name":          environment.Name,
-		"Hosts":         environment.Hosts,
-		"SameOrigin":    sameOrigin,
-		"Origins":       environment.Origins,
-		"Patterns":      patterns,
-		"AllowMethods":  cors.AllowMethods,
-		"AllowHeaders":  cors.AllowHeaders,
-		"ExposeHeaders": cors.ExposeHeaders,
-		"MaxAge":        cors.MaxAge,
-	}
+	return data{"SameOrigin": sameOrigin, "Origins": environment.Origins, "Patterns": patterns}
 }
 
 // builder fills fragments and keeps the first error, so Generate reads in the order of the tree it builds.

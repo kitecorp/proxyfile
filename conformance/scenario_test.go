@@ -232,6 +232,11 @@ type answer struct {
 	// expression matches: the request log line of a target whose line is its own and no JSON object, which logged
 	// cannot read (sendRepeated reads it, as it reads counted).
 	lineAfter *regexp.Regexp
+	// asked, on a row sent in sequence, is how many questions the stub's origin check, the check
+	// conformance/testdata/unlisted-origins.yaml's ask_unlisted names, must receive while the row's requests are sent
+	// and answered (sendRepeated reads it); nil is not compared. The answer cannot show it for an origin RBAC admits
+	// whether or not the check was asked.
+	asked *int
 	// receivedForms holds headers the stub must have received with a value the regular expression matches, which the
 	// answer need not carry, unlike forms: a value the proxy makes anew for the service alone, such as a traceparent.
 	receivedForms map[string]*regexp.Regexp
