@@ -140,9 +140,9 @@ runtime value, for example, looks it up by its key.
 | `rate_limit` | The rate limit filter's `stat_prefix`, written with a `rate_limit`. |
 | `otel_collector` | The cluster of the tracing endpoint, written with the `otel` provider. |
 | `jwks` | The cluster of the keys URL's host, written when `auth.jwt.keys` is an https URL. |
-| `browser-origins` | The one RBAC policy of each virtual host. |
-| `ask_unlisted:` | Followed by the environment's name, the name of the check of an environment that writes `ask_unlisted`, a filter off on every route but the environment's copies of the routes for an origin no list holds, which turn it on by this name. It keeps its decision in the filter state under this name and `.shadow`. |
-| `admitted-by-the-check` | The RBAC policy of each such copy of a route, which admits a request only when the environment's check answered `200`. |
+| `browser-origins` | The RBAC policy of each virtual host that admits a request with no `Origin`, and one from an origin the environment's hosts, `origins` or `patterns` admit. |
+| `ask_unlisted:` | Followed by the environment's name, the name of the check of an environment that writes `ask_unlisted`, a filter off by default, which the environment's virtual host turns on by this name and its refused route turns off again. It keeps its decision in the filter state under this name and `.shadow`. |
+| `admitted-by-the-check` | The second RBAC policy of the virtual host of such an environment, which admits a request only when the environment's check answered `200`. |
 | `x-gateway-action`, `x-gateway-reports` | The question headers of an RPC route, read by the auth check. |
 | `x-gateway-question` | The question `origins.<environment name>.question` sends the environment's check. |
 | `x-gateway-timeout-ms` | The check's deadline in milliseconds. |

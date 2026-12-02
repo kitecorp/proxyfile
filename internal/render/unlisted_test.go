@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -17,8 +18,9 @@ import (
 // origins.<environment name>.ask_unlisted, asking it the environment's question: a gateway whose customers bring their
 // own domains cannot list them all. The Envoy output gains one HTTP filter, a second ext_authz before CORS, which asks
 // the service and path ask_unlisted names, sends the Origin and the question, and refuses an origin it could not ask
-// about; it runs on the routes that take such an origin, in that environment alone, and nowhere else. Every other
-// filter, every other route and every other environment are written as they are without the key. What Envoy answers
+// about; it runs on that environment's routes but the refused one, and nowhere else, and adds no route
+// (TestAskUnlistedAddsNoRoute). Every other filter, every route and every other environment are written as they are
+// without the key. What Envoy answers
 // with it, a preflight and a request admitted with Access-Control-Allow-Origin, a refusal 403, a listed origin never
 // asked, is the conformance battery's scenario "an origin no list holds" (conformance/scenarios_test.go), run on
 // Envoy 1.40.2: this test holds the file's parts, the battery what they do.
@@ -72,8 +74,9 @@ func TestAskUnlisted(t *testing.T) {
 	}
 	live, test := withHosts[0], withHosts[1]
 	liveRoutes := listAt(t, live, "routes")
-	// The routes that take an origin no list holds are the ones the key adds to live: each matches on the Origin header,
-	// which none of the file's own routes reads.
+	// A route the key would add to live matches on the Origin header, which none of the file's own routes reads: v2.3.0
+	// added a copy of each route that took only an origin no list holds, and the key adds none now. They are told apart
+	// here, so that such a copy is never read as one of live's own routes.
 	var extra, own []any
 	for _, route := range liveRoutes {
 		if matchesOrigin(route) {
@@ -113,17 +116,14 @@ func TestAskUnlisted(t *testing.T) {
 
 	// The question reaches the check in x-gateway-question, set over any copy a client sent: by the check's own
 	// headers_to_add, or, as an RPC route's question travels, by each added route's header mutation, which the check's
-	// allowed_headers lets through.
+	// allowed_headers lets through. The second counts only where there are added routes to carry it.
 	t.Run("the check is asked the environment's question", func(t *testing.T) {
-		if len(extra) == 0 {
-			t.Fatal("live has no route that matches on the Origin header to carry the question")
-		}
 		headersToAdd, _ := valueAt(check, "http_service", "authorization_request", "headers_to_add").([]any)
 		byCheck := slices.ContainsFunc(headersToAdd, func(h any) bool {
 			return reflect.DeepEqual(h, map[string]any{"key": "x-gateway-question", "value": "browser-origin"})
 		})
 		patterns, _ := valueAt(check, "allowed_headers", "patterns").([]any)
-		byRoutes := slices.ContainsFunc(patterns, exactly("x-gateway-question"))
+		byRoutes := len(extra) > 0 && slices.ContainsFunc(patterns, exactly("x-gateway-question"))
 		want := map[string]any{"append": map[string]any{"header": map[string]any{"key": "x-gateway-question", "value": "browser-origin"},
 			"append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}}
 		for _, route := range extra {
@@ -138,16 +138,16 @@ func TestAskUnlisted(t *testing.T) {
 		}
 	})
 
-	t.Run("the check runs on the routes that take an origin no list holds in live, and nowhere else", func(t *testing.T) {
-		if len(extra) == 0 {
-			t.Fatalf("live's routes are %v; want one or more that match on the Origin header", names(liveRoutes))
-		}
+	// The refused route answers a path before any route an origin could take (route-refused.yaml), and RBAC refuses an
+	// origin no list holds before it, unasked, as without the key; so the check runs on each of live's other routes,
+	// where the Origin it is gated on decides whether it is asked.
+	t.Run("the check runs on live's routes but the refused one, and nowhere else", func(t *testing.T) {
 		off := valueAt(filter, "disabled") == true
 		routeConfig := valueAt(with, slices.Concat(manager, []any{"route_config"})...)
 		// withHosts[0] is live.
 		for i, host := range withHosts {
 			for _, route := range listAt(t, host, "routes") {
-				want := i == 0 && slices.ContainsFunc(extra, func(r any) bool { return reflect.DeepEqual(r, route) })
+				want := i == 0 && valueAt(route, "name") != "refused:dot-segment-with-parameter"
 				if got := runsOn(off, routeConfig, host, route, name); got != want {
 					t.Errorf("virtual host %v, route %v: the check runs = %t, want %t", valueAt(host, "name"),
 						valueAt(route, "name"), got, want)
@@ -174,11 +174,154 @@ func TestAskUnlisted(t *testing.T) {
 	})
 }
 
-// Envoy takes the first route that matches, so the copies an environment adds for an origin no list holds stand in the
-// order of their routes, between the refused route and the routes themselves: an origin the check admits then takes
-// the route a listed origin takes. Here an auth-off / comes after /account/, so a copy of / ahead of the copy of
-// /account/ would send an admitted origin's /account/x to the public route with the auth check off.
-func TestAskUnlistedCopiesKeepTheRouteOrder(t *testing.T) {
+// An environment's check of an origin no list holds is written once for the environment, not once for each route.
+// v2.3.0 wrote a copy of every route for it, each copy carrying one inverted Origin matcher for each origin the
+// environment admits: a file of 242 routes in each of three virtual hosts, with 8 to 20 listed origins in each
+// environment, grew from 777 KB to 3.09 MB, and the Envoy that loaded it held 40.6 MiB where it had held 11.5 MiB. With
+// the key, each virtual host holds the routes it holds without it, and the output grows by the same bytes whatever the
+// number of routes, no more than askUnlistedGrowth. That Envoy still asks exactly the origins no list holds is the
+// conformance battery's scenario "an origin no list holds".
+func TestAskUnlistedAddsNoRoute(t *testing.T) {
+	hostsAt := []any{"static_resources", "listeners", 0, "filter_chains", 0, "filters", 0, "typed_config", "route_config",
+		"virtual_hosts"}
+	growth := map[int]int{}
+	for _, routes := range []int{50, 100} {
+		t.Run(fmt.Sprintf("%d routes in each virtual host", routes), func(t *testing.T) {
+			without := renderedEnvoy(t, manyRoutesProxyfile(false, routes))
+			with := renderedEnvoy(t, manyRoutesProxyfile(true, routes))
+			growth[routes] = len(with) - len(without)
+			// Each virtual host holds the refused route, then the file's routes (TestRefusedRouteComesFirst).
+			want := []int{routes + 1, routes + 1, routes + 1}
+			if got := routeCounts(t, decode(t, without), hostsAt); !slices.Equal(got, want) {
+				t.Errorf("without ask_unlisted, the virtual hosts hold %v routes, want %v", got, want)
+			}
+			if got := routeCounts(t, decode(t, with), hostsAt); !slices.Equal(got, want) {
+				t.Errorf("with ask_unlisted, the virtual hosts hold %v routes, want %v, as without it", got, want)
+			}
+			if growth[routes] > askUnlistedGrowth {
+				t.Errorf("ask_unlisted adds %d bytes to the output, want at most %d", growth[routes], askUnlistedGrowth)
+			}
+		})
+	}
+	if len(growth) == 2 && growth[100] != growth[50] {
+		t.Errorf("ask_unlisted adds %d bytes with 100 routes in each virtual host and %d with 50, want the same",
+			growth[100], growth[50])
+	}
+}
+
+// askUnlistedGrowth is the most, in bytes, that the three environments' checks may add to manyRoutesProxyfile's
+// output, whatever its number of routes: for each environment, 4 KiB for its check and 1 KiB for each of the 23 origins
+// it admits without asking, which the check must tell apart from the rest (its own host, its 20 origins and its 2
+// patterns).
+const askUnlistedGrowth = 3 * (4<<10 + 23<<10)
+
+// With ask_unlisted, a virtual host's CORS policy holds an origin its environment's check admitted, beside its listed
+// ones, with plain string matchers: Envoy's Lua string matcher, the one custom string matcher Envoy 1.40.2 has, is an
+// alpha extension, whose API may change in any release, and it keeps a Lua state for each worker outside Envoy's own
+// allocator. The CORS filter asks each origin matcher about the text * before it asks about the request's Origin, and
+// a matcher that holds * admits every origin (Envoy 1.40.2, cors_filter.cc, isOriginAllowed), so none may hold it.
+// None may hold null either, the origin a sandboxed frame or a local file sends: an answer that names it is readable
+// by any such page, so an admitted null gets no Access-Control-Allow-Origin.
+// That an origin the check admits, and one on the environment's own host, get Access-Control-Allow-Origin is the
+// conformance battery's scenario "an origin no list holds".
+func TestAskUnlistedCORSMatchers(t *testing.T) {
+	tree := renderedTree(t, unlistedProxyfile(true))
+
+	t.Run("no string matcher is Lua", func(t *testing.T) {
+		if at := typedAt(tree, luaStringMatcherType, ""); at != nil {
+			t.Errorf("the output writes Envoy's Lua string matcher at %q, want it nowhere", at)
+		}
+	})
+
+	t.Run("no CORS matcher of a virtual host holds * or null, and live's hold an origin no list holds", func(t *testing.T) {
+		hosts := listAt(t, tree, "static_resources", "listeners", 0, "filter_chains", 0, "filters", 0, "typed_config",
+			"route_config", "virtual_hosts")
+		// https://files.acme.example is on no list of the file, so on live only the matcher the key adds may hold it,
+		// which makes the check of * read that matcher too.
+		const unlisted = "https://files.acme.example"
+		for _, host := range hosts {
+			name := valueAt(host, "name")
+			matchers, _ := valueAt(host, "typed_per_filter_config", "envoy.filters.http.cors", "allow_origin_string_match").([]any)
+			holdsUnlisted := false
+			for _, matcher := range matchers {
+				star, readable := holdsText(matcher, "*")
+				switch {
+				case !readable:
+					t.Errorf("virtual host %v: the CORS matcher %v is none of exact, prefix, suffix, contains and a "+
+						"safe_regex RE2 reads, so whether it holds * cannot be read", name, matcher)
+				case star:
+					t.Errorf("virtual host %v: the CORS matcher %v holds *, so CORS admits every origin", name, matcher)
+				}
+				if null, _ := holdsText(matcher, "null"); null {
+					t.Errorf("virtual host %v: the CORS matcher %v holds null, so a sandboxed frame or a local file reads "+
+						"the answers", name, matcher)
+				}
+				held, _ := holdsText(matcher, unlisted)
+				holdsUnlisted = holdsUnlisted || held
+			}
+			if name == "live" && !holdsUnlisted {
+				t.Errorf("virtual host live: no CORS matcher of %v holds %s, an origin the check may admit", matchers, unlisted)
+			}
+		}
+	})
+}
+
+// luaStringMatcherType is the type of Envoy's Lua string matcher (envoy.string_matcher.lua).
+const luaStringMatcherType = "type.googleapis.com/envoy.extensions.string_matcher.lua.v3.Lua"
+
+// typedAt returns the path of each node under tree, at path, whose @type is typeURL.
+func typedAt(tree any, typeURL, path string) []string {
+	var found []string
+	switch node := tree.(type) {
+	case map[string]any:
+		if node["@type"] == typeURL {
+			found = append(found, path)
+		}
+		for _, key := range slices.Sorted(maps.Keys(node)) {
+			found = append(found, typedAt(node[key], typeURL, join(path, key))...)
+		}
+	case []any:
+		for i, item := range node {
+			found = append(found, typedAt(item, typeURL, fmt.Sprintf("%s[%d]", path, i))...)
+		}
+	}
+	return found
+}
+
+// holdsText reports whether an Envoy StringMatcher holds text (string.proto): exact, prefix, suffix and contains, each
+// without case under ignore_case, and safe_regex, an RE2 that must match the whole text, which Go's regexp reads in
+// the same syntax. readable is false for any other matcher, such as a custom one, and for a regex Go cannot read.
+func holdsText(matcher any, text string) (holds, readable bool) {
+	m, ok := matcher.(map[string]any)
+	if !ok {
+		return false, false
+	}
+	fold := func(s string) string { return s }
+	if m["ignore_case"] == true {
+		fold = strings.ToLower
+	}
+	if regex, ok := valueAt(m, "safe_regex", "regex").(string); ok {
+		compiled, err := regexp.Compile("^(?:" + regex + ")$")
+		if err != nil {
+			return false, false
+		}
+		return compiled.MatchString(text), true
+	}
+	for kind, holds := range map[string]func(string, string) bool{"exact": func(a, b string) bool { return a == b },
+		"prefix": strings.HasPrefix, "suffix": strings.HasSuffix, "contains": strings.Contains} {
+		if value, ok := m[kind].(string); ok {
+			return holds(fold(text), fold(value)), true
+		}
+	}
+	return false, false
+}
+
+// An origin the check admits takes the route a listed origin takes, with the auth check as that route writes it,
+// because live keeps one list of routes, as written and in their order: Envoy takes the first route that matches.
+// v2.3.0 put a copy of each route ahead of the routes for such an origin; here an auth-off / comes after /account/, so
+// a copy of / ahead of /account/ would send an admitted origin's /account/x to the public route with the auth check
+// off. No copy is written now, so live's routes are those of the file without the key.
+func TestAskUnlistedKeepsTheRouteOrder(t *testing.T) {
 	routes := "routes:\n  - {name: files, prefix: /files/, to: app}\n  - {name: app, prefix: /, to: app}\n"
 	proxyfile := unlistedProxyfile(true)
 	if !strings.HasSuffix(proxyfile, routes) {
@@ -207,8 +350,6 @@ func TestAskUnlistedCopiesKeepTheRouteOrder(t *testing.T) {
 	}
 	want := []string{
 		"refused:dot-segment-with-parameter",
-		"account /account/, a copy",
-		"public /, a copy, auth off",
 		"account /account/",
 		"public /, auth off",
 	}
@@ -266,8 +407,51 @@ func unlistedProxyfile(ask bool) string {
 	return b.String()
 }
 
+// manyRoutesProxyfile is a gateway with the auth check, three environments, one, two and three, each on a host of its
+// own and admitting 20 origins and 2 patterns by its lists, and the given number of routes, each at a prefix of its
+// own. With ask, each environment puts an origin its lists do not hold to gatekeeper /origin, asking browser-origin.
+func manyRoutesProxyfile(ask bool, routes int) string {
+	var b strings.Builder
+	b.WriteString("listen: 8000\nservices:\n  app: {http: 3000}\n  accounts: {http: 7070}\n  gatekeeper: {http: 7080}\n")
+	b.WriteString("auth: {ask: accounts /check, timeout: 1s, enabled: true, when_unavailable: allow}\n")
+	b.WriteString("origins:\n")
+	for _, environment := range []string{"one", "two", "three"} {
+		fmt.Fprintf(&b, "  %s:\n    hosts: [api.%s.example]\n    origins:\n", environment, environment)
+		// The reader wants the origins sorted, so the number is written with two digits.
+		for i := range 20 {
+			fmt.Fprintf(&b, "      - \"https://shop-%02d.%s.example\"\n", i, environment)
+		}
+		fmt.Fprintf(&b, "    patterns: [\"https://*.partner-a.%[1]s.example\", \"https://*.partner-b.%[1]s.example\"]\n",
+			environment)
+		if ask {
+			b.WriteString("    ask_unlisted: gatekeeper /origin\n    question: browser-origin\n")
+		}
+	}
+	b.WriteString("routes:\n")
+	for i := range routes {
+		fmt.Fprintf(&b, "  - {name: r%d, prefix: /r%d/, to: app}\n", i, i)
+	}
+	return b.String()
+}
+
+// routeCounts is the number of routes each virtual host of an Envoy tree holds, in the hosts' order.
+func routeCounts(t *testing.T, tree any, hostsAt []any) []int {
+	t.Helper()
+	var counts []int
+	for _, host := range listAt(t, tree, hostsAt...) {
+		counts = append(counts, len(listAt(t, host, "routes")))
+	}
+	return counts
+}
+
 // renderedTree renders proxyfile, written to g.yaml in a folder of its own, for envoy and returns the decoded tree.
 func renderedTree(t *testing.T, proxyfile string) any {
+	t.Helper()
+	return decode(t, renderedEnvoy(t, proxyfile))
+}
+
+// renderedEnvoy renders proxyfile, written to g.yaml in a folder of its own, for envoy and returns envoy.yaml's bytes.
+func renderedEnvoy(t *testing.T, proxyfile string) []byte {
 	t.Helper()
 	dir := t.TempDir()
 	testsupport.WriteFile(t, filepath.Join(dir, "g.yaml"), proxyfile)
@@ -275,7 +459,7 @@ func renderedTree(t *testing.T, proxyfile string) any {
 	if problems != nil {
 		t.Fatalf("render problems = %q, want none", testsupport.ProblemStringsIn(dir, problems))
 	}
-	return decode(t, files[0].Bytes)
+	return files[0].Bytes
 }
 
 // extAuthzType is the type of ext_authz's settings.

@@ -282,6 +282,43 @@ func (w *world) spans() ([]span, error) {
 	return kept, nil
 }
 
+// originAsks returns how many questions the stub's origin check has received since accounts started
+// (conformance/stub/backend.go), read inside accounts, whose port only the proxy's network namespace reaches.
+func (w *world) originAsks() (int, error) {
+	out, err := dockerStdout("exec", accounts, "/stub", "fetch", "http://127.0.0.1:7070/stub/origin-asks")
+	if err != nil {
+		return 0, err
+	}
+	text, ok := strings.CutPrefix(out, "200 ")
+	count, convErr := strconv.Atoi(text)
+	if !ok || convErr != nil {
+		return 0, fmt.Errorf("the origin check's count answered %q, not 200 and a number", out)
+	}
+	return count, nil
+}
+
+// askedSince returns how the questions the origin check received after it had received before differ from want, or
+// nothing when they are want. A proxy answers a request it put to the check only after the check's answer, which the
+// stub gives after counting the question, so the count holds every such question once the row has its answers; a
+// question the proxy stopped waiting for is counted as it arrives, which may be after the proxy's own answer, so a
+// count below want is read again every 100 ms, for 5 s at most.
+func (w *world) askedSince(before, want int) []string {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		now, err := w.originAsks()
+		if err != nil {
+			return []string{fmt.Sprintf("reading the origin check's questions: %v", err)}
+		}
+		if now-before >= want || time.Now().After(deadline) {
+			if now-before != want {
+				return []string{fmt.Sprintf("the origin check was asked %d times, want %d", now-before, want)}
+			}
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // waitSpans fetches the collector's spans every 100 ms until it answers, for 10 s at most, so the proxy starts with
 // its collector listening.
 func waitSpans(t testing.TB) {

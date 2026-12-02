@@ -2,38 +2,88 @@
 # every origin, so a browser origin the environment does not admit by its lists or its hosts is put to a service of
 # the gateway, asked in HTTP mode as auth.ask's check is (filter-ext-authz.yaml).
 #
-# It is off on every route but the copies its environment adds for such an origin (route-unlisted-origin.yaml), each of
-# which turns it on by this filter's name: a FilterConfig entry turns on, for its route, a filter the listener's list
-# writes as disabled (Envoy 1.40.2, http_filters.rst, "Disabled flag based route filter chain").
+# It is off on every virtual host but its environment's, which turns it on by this filter's name, and off again on
+# that virtual host's refused route (virtual-host.yaml, route-refused.yaml). A FilterConfig entry whose config is empty
+# turns on, for its virtual host or route, a filter the listener's list writes as disabled (Envoy 1.40.2 source,
+# source/common/router/per_filter_config.cc lines 104 to 108), and a route's entry takes the place of its virtual
+# host's (source/common/router/config_impl.cc lines 1413 to 1419, RouteEntryImplBase::filterDisabled, which asks the
+# virtual host only when the route has no entry). So the check is written once for the environment, whatever its
+# number of routes.
+#
+# The matcher below skips the check for every request the virtual host's RBAC rules admit without it: one with no
+# Origin, and one whose Origin is the environment's own origin, in its list or covered by a pattern, each written
+# from the same lists as those rules (admitted in generate.go). Only an origin those rules would refuse is asked about,
+# and a request the matcher skips is never sent to the check (match_delegate/config.cc,
+# DelegatingStreamFilter::decodeHeaders). Envoy keeps a request's Origin lines as one value joined by commas, because
+# the CORS filter registers origin as an inline header and a repeated inline header is appended to the first
+# (header_map_impl.cc, insertByKey), so the matcher, RBAC and CORS all decide on the same text. A request with no Origin
+# gives the input no value, which no string matches (value_input_matcher.h), so the not_matcher matches it.
 #
 # In shadow mode the filter never answers the client itself: it keeps the check's decision in the request's filter
-# state under its own name and .shadow (ext_authz.proto, shadow_mode), and RBAC, the filter after it, admits the
-# request only when that decision is OK. So an origin the check refuses, or does not answer within the time below, or
-# answers with a 5xx, is refused by RBAC with the 403 a foreign origin gets without the key, which the listener's local
-# reply mapper answers Invalid CORS request (listener.yaml). The check's status and headers never reach the client
-# (measured on Envoy 1.40.2: the check's 401 with a JSON body and a header of its own gave the client 403 as
-# text/plain without that header), and shadow mode keeps no body of the check's (ext_authz.proto, ShadowDecision).
+# state under this filter's name and .shadow (ext_authz.proto, shadow_mode; the matcher passes the filter its own
+# callbacks, so the name is this one, not extension_config's), and RBAC, the filter after it, admits the request only
+# when that decision is OK (the policy admitted-by-the-check, virtual-host.yaml). So an origin the check refuses, or
+# does not answer within the time below, or answers with a 5xx, is refused by RBAC with the 403 a foreign origin gets
+# without the key, which the listener's local reply mapper answers Invalid CORS request (listener.yaml). The check's
+# status and headers never reach the client (measured on Envoy 1.40.2: the check's 401 with a JSON body and a header of
+# its own gave the client 403 as text/plain without that header), and shadow mode keeps no body of the check's
+# (ext_authz.proto, ShadowDecision).
 name: {{q .Name}}
 disabled: true
 typed_config:
-  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
-  http_service:
-    # ext_authz reads only the cluster and the timeout here; the uri is a required field it never sends.
-    server_uri: {uri: {{q .URI}}, cluster: {{q .Cluster}}, timeout: {{.Timeout}}}
-    # The check is asked at its own path, never at the client's.
-    path_override: {{q .Path}}
+  "@type": type.googleapis.com/envoy.extensions.common.matching.v3.ExtensionWithMatcher
+  extension_config:
+    name: envoy.filters.http.ext_authz
+    typed_config:
+      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+      http_service:
+        # ext_authz reads only the cluster and the timeout here; the uri is a required field it never sends.
+        server_uri: {uri: {{q .URI}}, cluster: {{q .Cluster}}, timeout: {{.Timeout}}}
+        # The check is asked at its own path, never at the client's.
+        path_override: {{q .Path}}
 {{- with .Question}}
-    # headers_to_add sets the question over any copy a client sent.
-    authorization_request:
-      headers_to_add: [{key: x-gateway-question, value: {{q .}}}]
+        # headers_to_add sets the question over any copy a client sent.
+        authorization_request:
+          headers_to_add: [{key: x-gateway-question, value: {{q .}}}]
 {{- end}}
-  shadow_mode: true
-  # The Origin is what the check decides on. HTTP mode also always sends the Host, the method and the path above, and
-  # the client's Authorization, which disallowed_headers keeps from the check: it is asked about an origin, not a user
-  # (check_request_utils.cc, toRequestMatchers; disallowed_headers overrides allowed_headers, ext_authz.proto).
-  allowed_headers:
-    patterns:
-    - exact: origin
-  disallowed_headers:
-    patterns:
-    - exact: authorization
+      shadow_mode: true
+      # The Origin is what the check decides on. HTTP mode also always sends the Host, the method and the path above,
+      # and the client's Authorization, which disallowed_headers keeps from the check: it is asked about an origin, not
+      # a user (check_request_utils.cc, toRequestMatchers; disallowed_headers overrides allowed_headers,
+      # ext_authz.proto).
+      allowed_headers:
+        patterns:
+        - exact: origin
+      disallowed_headers:
+        patterns:
+        - exact: authorization
+  xds_matcher:
+    matcher_list:
+      matchers:
+      - predicate:
+          or_matcher:
+            predicate:
+            - not_matcher:
+                single_predicate:
+                  input: {name: origin, typed_config: {"@type": type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput, header_name: origin}}
+                  value_match: {safe_regex: {google_re2: {}, regex: ".*"}}
+{{- range .SameOrigin}}
+            - single_predicate:
+                input: {name: origin, typed_config: {"@type": type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput, header_name: origin}}
+                value_match: {safe_regex: {google_re2: {}, regex: {{q .}}}}
+{{- end}}
+{{- range .Origins}}
+            - single_predicate:
+                input: {name: origin, typed_config: {"@type": type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput, header_name: origin}}
+                value_match: {exact: {{q .}}, ignore_case: true}
+{{- end}}
+{{- range .Patterns}}
+            - single_predicate:
+                input: {name: origin, typed_config: {"@type": type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput, header_name: origin}}
+                value_match: {safe_regex: {google_re2: {}, regex: {{q .}}}}
+{{- end}}
+        on_match:
+          action:
+            name: skip
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.common.matcher.action.v3.SkipFilter

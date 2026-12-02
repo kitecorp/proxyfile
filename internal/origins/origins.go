@@ -278,3 +278,13 @@ func quotedParts(pattern string) []string {
 func SameOriginRegex(host string) string {
 	return "^https?://" + regexp.QuoteMeta(host) + "(:[0-9]+)?$"
 }
+
+// OwnOriginRegex admits only the own origin on one of an environment's hosts: the host on https at the default port,
+// which a browser writes with no port (the HTML standard's serialization of an origin). An environment that puts an
+// origin no list holds to its check (ask_unlisted) admits only this one without asking, and gives it
+// Access-Control-Allow-Origin, which grants a page at that very origin nothing. The host on http or on another port is
+// another origin to a browser, so it is asked about as any origin no list holds, and never gains through the key an
+// Access-Control-Allow-Origin it did not have without it.
+func OwnOriginRegex(host string) string {
+	return "^https://" + regexp.QuoteMeta(host) + "$"
+}

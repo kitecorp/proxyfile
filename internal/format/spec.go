@@ -554,10 +554,12 @@ var (
 		// A gateway whose customers bring their own domains cannot list them all, so it asks a service of its own about
 		// an origin no list holds.
 		withRule(ask("ask_unlisted", "The service and the path asked about a browser origin that neither origins nor patterns holds, "+
-			"and that is not on one of the hosts; an origin it admits is answered as a listed one."),
+			"and that is not the own origin of one of the hosts, on https at the default port; an origin it admits is answered "+
+			"as a listed one, but null, which gets no Access-Control-Allow-Origin."),
 			"The service needs an `http` port. It is asked before CORS, and sent the `Origin` and `question`: its `200` admits "+
 				"the origin, and any other answer, or none within `"+model.FormatSeconds(model.UnlistedCheckMillis)+"`, refuses it "+
-				"with the `403` a foreign origin gets. An origin a list or a host admits is never asked about."),
+				"with the `403` a foreign origin gets. An origin a list holds, and a host's own origin, are never asked about; "+
+				"a host on another scheme or port is."),
 		// The question is a header value, which Envoy's check writes through its substitution formatter, where a % starts
 		// a command, so it keeps to the characters of a route's name.
 		{Name: "question", Doc: "The question sent to the check ask_unlisted names, in x-gateway-question.",

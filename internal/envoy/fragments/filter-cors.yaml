@@ -6,10 +6,11 @@
 # environment's check, before RBAC (filter-unlisted-origin.yaml). On every other answer to an origin its list holds it
 # sets Access-Control-Allow-Origin and, when cors sets expose_headers, Access-Control-Expose-Headers, replacing any the
 # service sent (Envoy 1.40.2, cors_filter.cc); an origin the list does not hold gets neither, also when it is the
-# request's own host and port, unless that check admitted it: the copy of the route such an origin takes sets a policy
-# of its own, which holds any origin, as only one the check admitted gets past RBAC there (route-unlisted-origin.yaml).
-# The policy is per virtual host, and per route on those copies. Its max_age lets a browser cache an admitted preflight,
-# so an origin taken off its environment's list may keep working that long in a browser that cached its preflight.
+# request's own host and port. In an environment that writes ask_unlisted, the list also holds every origin with a
+# scheme but none without one, such as null, as only one that check admitted gets past RBAC beside the listed ones and
+# the environment's own origin, which then gets both too (virtual-host.yaml). The policy is per virtual host. Its
+# max_age lets a browser cache an admitted preflight, so an origin taken off its environment's list may keep working
+# that long in a browser that cached its preflight.
 name: envoy.filters.http.cors
 typed_config:
   "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors

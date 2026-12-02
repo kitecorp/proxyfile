@@ -1,8 +1,11 @@
 # One virtual host per environment of the origins, written in the proxyfile or in an origins file. Each key of
 # typed_per_filter_config names an http filter by its name in the listener's list (Envoy 1.40.2, http_filters.rst,
-# "Route specific config"). No route sets its own for these two filters, so these settings hold for every route of
-# the virtual host, but the copies an environment that writes ask_unlisted adds for an origin no list holds, which set
-# both (route-unlisted-origin.yaml).
+# "Route specific config"). No route sets its own entry for RBAC or CORS, so these settings hold for every route of the
+# virtual host.
+#
+# An environment that writes ask_unlisted adds three things here, each written once for the environment: the entry that
+# turns its check on (filter-unlisted-origin.yaml), an RBAC policy that admits an origin that check admitted, and a
+# CORS matcher that holds such an origin. Without the key the virtual host is written as before it.
 name: {{q .Name}}
 domains: [{{range $i, $host := .Hosts}}{{if $i}}, {{end}}{{q $host}}{{end}}]
 typed_per_filter_config:
@@ -13,8 +16,9 @@ typed_per_filter_config:
         action: ALLOW
         policies:
           # Envoy matches the principals with OR semantics (config/rbac/v3/rbac.proto), so a request passes when it
-          # carries no Origin, when its Origin is one of the virtual host's own domains on either scheme and any port,
-          # or when the environment's origins or patterns admit it; a single permission with any covers every request.
+          # carries no Origin, when its Origin is one of the virtual host's own domains on either scheme and any port
+          # (with ask_unlisted, only on https at the default port: origins.OwnOriginRegex), or when the environment's
+          # origins or patterns admit it; a single permission with any covers every request.
           browser-origins:
             permissions: [{any: true}]
             principals:
@@ -28,14 +32,38 @@ typed_per_filter_config:
 {{- range .Patterns}}
             - {header: {name: origin, string_match: {safe_regex: {regex: {{q .}}}}}}
 {{- end}}
+{{- with .Decision}}
+          # Policies are matched with OR semantics too, so this one adds an origin the environment's check admitted:
+          # the check keeps its decision in the filter state, and its JSON starts with {"check_result":"OK" (ext_authz's
+          # ShadowDecision, written with the proto's own field names) only for the check's 200. A refusal, a 5xx and no
+          # answer in time are DENIED or ERROR, and a request the check was never asked about has no decision, so this
+          # policy admits none of them. Only the check writes under its own name, so no client can set it.
+          admitted-by-the-check:
+            permissions: [{any: true}]
+            principals: [{filter_state: {key: {{q .}}, string_match: {prefix: "{\"check_result\":\"OK\""}}}]
+{{- end}}
   envoy.filters.http.cors:
     "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.CorsPolicy
-    allow_origin_string_match:{{if not (or .Origins .Patterns)}} []{{end}}
+    allow_origin_string_match:{{if not (or .Origins .Patterns .Check)}} []{{end}}
 {{- range .Origins}}
     - {exact: {{q .}}, ignore_case: true}
 {{- end}}
 {{- range .Patterns}}
     - {safe_regex: {regex: {{q .}}}}
+{{- end}}
+{{- if .Check}}
+    # An origin with a scheme that the check admitted gets Access-Control-Allow-Origin and its preflight answered, as a
+    # listed origin. A string matcher sees nothing but the origin, so it cannot read the check's decision; but RBAC lets
+    # past it only such an origin, the ones the lists above hold and the environment's own origin, its host on https at
+    # the default port. So this matcher holds every origin with a scheme (RFC 3986, section 3.1), and the own origin
+    # gets its own Access-Control-Allow-Origin too: it names the page's own origin, which grants nothing a page at that
+    # origin lacks. The host on another scheme or port is another origin, which RBAC lets past only when the check
+    # admitted it (origins.OwnOriginRegex). The matcher never holds the text "*": the CORS filter asks each matcher
+    # about "*" before the origin, and admits every origin for one that holds it (Envoy 1.40.2, cors_filter.cc,
+    # isOriginAllowed). Nor does it hold an origin with no scheme, such as null, which a sandboxed frame or a local
+    # file sends: an answer that names null is readable by any such page, so an admitted null gets no
+    # Access-Control-Allow-Origin.
+    - {safe_regex: {regex: "^[a-zA-Z][a-zA-Z0-9+.-]*://.*$"}}
 {{- end}}
 {{- with .AllowMethods}}
     allow_methods: {{q .}}
@@ -52,4 +80,9 @@ typed_per_filter_config:
     # Its default, true, would send a preflight from an origin the policy does not admit on to the service
     # (cors.proto); false makes the CORS filter answer it.
     forward_not_matching_preflights: false
+{{- with .Check}}
+  # The environment's check, which the listener's list writes as disabled, runs on every route of the virtual host but
+  # the refused one, which turns it off again (route-refused.yaml).
+  {{q .}}: {"@type": type.googleapis.com/envoy.config.route.v3.FilterConfig, config: {}}
+{{- end}}
 routes: $routes

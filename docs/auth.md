@@ -140,16 +140,18 @@ one path of a service that holds more is matched with `path`, not `prefix`.
 
 ## The check of an origin no list holds
 
-An environment of `origins` may put a browser origin its lists and hosts do not admit to a check of its own,
+An environment of `origins` may put a browser origin its lists and its own origin do not admit to a check of its own,
 `ask_unlisted`, written as `ask` is, with the question `question`
 ([An origin no list holds](origins.md#an-origin-no-list-holds)). That check is asked before CORS and before this one,
 in HTTP mode as this one is, at its own path, with the `Origin` and the question in `x-gateway-question`; it is never
 sent the client's `Authorization`, and `send`, `accept`, `send_request` and `when_unavailable` do not apply to it. Its
 `200` admits the origin, and the request then goes through this check as a request from a listed origin does: a
-denial of this check reaches the client with the origin's `Access-Control-Allow-Origin`. Any other answer, a `5xx`
+denial of this check reaches the client with the origin's `Access-Control-Allow-Origin`, but for an admitted `null`,
+which gets none. Any other answer, a `5xx`
 among them, and no answer within `1s`, refuse the origin with the `403` a foreign origin gets, before this check is
-asked. A route with `auth: off` turns this check off, not the origin's. The envoy target writes it; the nginx and
-haproxy targets refuse the key ([Portability](portability.md)).
+asked. A route with `auth: off` turns this check off, not the origin's. The envoy target writes it once for the
+environment, whatever its number of routes; the nginx and haproxy targets refuse the key
+([Portability](portability.md)).
 
 ## Recipes
 
