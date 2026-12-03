@@ -764,6 +764,12 @@
                 "description": "The action the check is told for this method.",
                 "type": "string"
               },
+              "max_request_bytes": {
+                "description": "The largest request message, in bytes as serialized, the gateway passes to this method.",
+                "maximum": 4294967290,
+                "minimum": 1,
+                "type": "integer"
+              },
               "method": {
                 "description": "The method's name.",
                 "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",

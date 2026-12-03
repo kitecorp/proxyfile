@@ -1,0 +1,28 @@
+# The request limit of the RPC methods that write one, rpc.methods[].max_request_bytes or the field of that name of a
+# .proto option's message. Envoy's buffer filter holds a request until its body is whole and sets the request's
+# buffer limit to its max_request_bytes, and the connection manager answers 413 to a request whose body passes that
+# limit, before the router sends any of it to the service (Envoy 1.40.2: buffer.proto, Buffer.max_request_bytes;
+# buffer_filter.cc, decodeHeaders).
+#
+# Disabled here and turned on by each limited method's route alone, with the method's own limit (rpc-route.yaml), so no
+# other request is held whole: a route's own configuration of a filter the listener's list writes as disabled turns it
+# on for that route (Envoy 1.40.2, http_filters.rst, "Disabled flag based route filter chain"), and replaces the
+# filter's configuration here (buffer.proto, BufferPerRoute.buffer). So the max_request_bytes here limits no request;
+# it is written because Envoy refuses the entry without one above 0 (buffer.proto), and it is the smallest of the
+# routes' values, the one that would let through no request a route refuses.
+#
+# Right before the Connect bridge, or before the router when the file has no bridge, after the rate limit and the
+# checks, so a request they refuse is never held by it. In this place a Connect call's body the bridge converts counts
+# with the 5 bytes of the gRPC prefix the bridge writes before it, as a gRPC call's message counts with its frame's:
+# with the method's limit and those 5 bytes, a body or a message of exactly the limit is served and one byte more is
+# refused, a Connect call with 413 and a gRPC call with grpc-status 2 (measured on Envoy 1.40.2). The 5 bytes are a
+# prefix only for such a framed body. A Connect unary body the bridge leaves as it is, one sent without
+# connect-protocol-version (Envoy 1.40.2, connect_grpc_bridge/filter.cc lines 263 and 264) or any in a file without the
+# bridge, is counted without a prefix, so up to the limit and 5 bytes of it reach the service (measured on Envoy
+# 1.40.2; docs/limits.md). The filter counts the bytes it receives, so a compressed request is refused before it, by
+# the routes of rpc-route-compressed.yaml.
+name: envoy.filters.http.buffer
+disabled: true
+typed_config:
+  "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer
+  max_request_bytes: {{.MaxRequestBytes}}

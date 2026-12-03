@@ -1,0 +1,33 @@
+# The second of the routes right before the route of each RPC method with a request limit (rpc-route.yaml), after the
+# GET's (rpc-route-get.yaml), on the same exact path: it answers 400 to a request whose path carries a query string, a
+# ? in :path, which the exact path match of the method's route leaves out. The Connect bridge turns any request whose
+# query holds connect=v1 and that is not Connect by its headers into a POST whose message is the query's message,
+# whatever its method (Envoy 1.40.2, connect_grpc_bridge/filter.cc lines 299 to 343), and the buffer filter holds and
+# counts no request that ends with its headers (buffer/buffer_filter.cc lines 52 to 55), so without this route a POST,
+# a PUT or a DELETE with no body would bring the method a message the limit never counted.
+#
+# It matches the query string itself, not the bridge's parameters: no gRPC call and no Connect call with a body carries
+# a query, so the route refuses no call a client sends with its message in the body, and what it refuses does not
+# depend on how a version of the bridge reads the query. A browser's preflight OPTIONS to the path with a query gets
+# the 400 too. The GET's route comes first, so a GET with a query keeps its 405 and allow: POST. The router answers
+# with the status (route_components.proto, DirectResponseAction) and no body or header of the route's own.
+#
+# It carries the rpc entry's name, as the method's route does, and the method route's metadata and header_mutation
+# entry, $metadata and $question, filled once for the method (generate.go, carried). The rate limit filter picks a
+# request's bucket by the id in its route's metadata, and a route with no id is never limited
+# (filter-local-ratelimit.yaml), so a refused call is counted in the rpc entry's bucket, and the auth check is asked
+# about it as about the method's own call; only the answer differs. It turns on neither the buffer filter, the bridge
+# nor its Lua filter, so a Connect call gets the 400 as it is.
+#
+# Written in flow style, so the generated file holds it on one line.
+{
+  name: {{q .Name}},
+  match: {path: {{q .Path}}, headers: [{name: ":path", string_match: {contains: "?"}}]},
+{{- if .Metadata}}
+  metadata: $metadata,
+{{- end}}
+{{- if .Question}}
+  typed_per_filter_config: {envoy.filters.http.header_mutation: $question},
+{{- end}}
+  direct_response: {status: 400}
+}

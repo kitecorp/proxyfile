@@ -1,0 +1,44 @@
+# One of the three routes after the GET's (rpc-route-get.yaml) and the query's (rpc-route-query.yaml), and right before
+# the route of each RPC method with a request limit (rpc-route.yaml), on the same exact path, written for Header
+# grpc-encoding, then content-encoding, then connect-content-encoding: the header each form of call names its
+# compression in. A gRPC call writes grpc-encoding, which the Connect bridge leaves as it is; a Connect unary call
+# writes content-encoding, and a call in the Connect streaming form (content type application/connect+<codec>)
+# connect-content-encoding, and the bridge renames each to grpc-encoding only after the route is chosen (Envoy 1.40.2,
+# connect_grpc_bridge/filter.cc lines 281 and 256), so each is matched by its own name. Each route answers 415 to a
+# request whose header has any value other than identity, also when the header is written more than once: the buffer
+# filter counts the bytes it receives (filter-buffer.yaml), and a compressed message is inflated only in the service,
+# so one under the limit could hold far more than the limit once read.
+#
+# One expression that takes every value but exactly identity, the empty value among them, and no inverted match of
+# identity: Envoy 1.40.2 matches each value of a header written more than once on its own, and an inverted matcher
+# fails as soon as one value matches what it inverts (source/common/http/header_utility.h, lines 136 to 163,
+# matchesHeadersIndividually), so an inverted exact match of identity let a request that wrote identity and gzip on
+# two lines through to the method's route. The runtime setting envoy.reloadable_features.match_headers_individually,
+# on by default (source/common/runtime/runtime_features.cc, line 123), picks that matching (header_utility.h, lines
+# 165 to 168); with it off Envoy matches the values joined by commas (lines 119 to 134, matchesHeaders), and the
+# expression still takes every request with a value other than identity, as a joined value that holds one is never
+# exactly identity; it then also takes identity written twice. The expression compares case by case, so IDENTITY is
+# refused too. A request without the header matches no value and goes on to the method's own route. The routes of a
+# virtual host are matched in order (route_components.proto, VirtualHost.routes), so these three take such a request
+# before the method's own route. The router answers with the status (DirectResponseAction) and no body; a gRPC call
+# gets Envoy's answer to a gRPC request, HTTP 200 with grpc-status 2 (measured on Envoy 1.40.2).
+#
+# It carries the rpc entry's name, as the method's route does, and the method route's metadata and header_mutation
+# entry, $metadata and $question, filled once for the method (generate.go, carried). The rate limit filter picks a
+# request's bucket by the id in its route's metadata, and a route with no id is never limited
+# (filter-local-ratelimit.yaml), so a refused call is counted in the rpc entry's bucket, and the auth check is asked
+# about it as about the method's own call; only the answer differs. It turns on neither the buffer filter, the bridge
+# nor its Lua filter, so a Connect call gets the 415 as it is.
+#
+# Written in flow style, so the generated file holds each on one line.
+{
+  name: {{q .Name}},
+  match: {path: {{q .Path}}, headers: [{name: {{q .Header}}, string_match: {safe_regex: {regex: "^(?s:.{0,7}|.{9,}|[^i].{7}|i[^d].{6}|id[^e].{5}|ide[^n].{4}|iden[^t].{3}|ident[^i].{2}|identi[^t].|identit[^y])$"}}}]},
+{{- if .Metadata}}
+  metadata: $metadata,
+{{- end}}
+{{- if .Question}}
+  typed_per_filter_config: {envoy.filters.http.header_mutation: $question},
+{{- end}}
+  direct_response: {status: 415}
+}

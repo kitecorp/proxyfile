@@ -20,6 +20,7 @@ import (
 	"github.com/kitecorp/proxyfile/v2/internal/model"
 	"github.com/kitecorp/proxyfile/v2/internal/origins"
 	"github.com/kitecorp/proxyfile/v2/internal/quote"
+	"github.com/kitecorp/proxyfile/v2/internal/rpc"
 )
 
 // fragments holds one YAML document per part of the file, each a text/template. A plain scalar $name as a mapping
@@ -37,7 +38,10 @@ var connectStatus string
 // The filters, in order: set_metadata, the header mutation (Vary on every answer, and each RPC route's question for the
 // check), the check of each environment that writes ask_unlisted, the RBAC refusal of a foreign browser origin, CORS,
 // the rate limit (with a rate_limit), the token filter (with auth.jwt), ext_authz (with auth.ask), the Lua filter that
-// corrects the status of the bridge's errors and the Connect-gRPC bridge (both with envoy.connect_bridge), the router.
+// corrects the status of the bridge's errors (with envoy.connect_bridge), the buffer filter that holds an RPC method's
+// request to its limit (with a method that writes max_request_bytes), the Connect-gRPC bridge (with
+// envoy.connect_bridge), the router. The buffer filter sits right before the bridge, where a Connect body one byte past
+// a method's limit was measured refused as a gRPC message one byte past it is (filter-buffer.yaml).
 // An origin no list holds is put to its environment's check before RBAC, which reads the check's answer; the check is
 // written once for the environment and turned on by its virtual host, never once for each route
 // (filter-unlisted-origin.yaml). A foreign origin is refused before ext_authz could call the check; a browser's
@@ -61,6 +65,7 @@ var httpFilters = []struct {
 	{"filter-jwt-authn.yaml", once(hasJWT)},
 	{"filter-ext-authz.yaml", once(hasAuth)},
 	{"filter-lua.yaml", once(hasBridge)},
+	{"filter-buffer.yaml", requestLimits},
 	{"filter-connect-bridge.yaml", once(hasBridge)},
 	{"filter-router.yaml", once(always)},
 }
@@ -91,6 +96,31 @@ func hasRateLimit(g *model.Gateway) bool { return len(generator.Buckets(g)) > 0 
 
 // hasBridge says whether the RPC routes take Connect calls, which the bridge and its Lua status filter serve.
 func hasBridge(g *model.Gateway) bool { return hasRPC(g) && g.Envoy.ConnectBridge }
+
+// requestLimits is the buffer filter's one copy when an RPC method writes max_request_bytes, and none otherwise, so a
+// file without the key writes no buffer filter. Its value is the smallest of the routes' (filter-buffer.yaml says why).
+func requestLimits(in generator.Input, _ data) []data {
+	var smallest int64
+	for _, r := range in.RPC {
+		if limit := requestLimit(r); limit > 0 && (smallest == 0 || limit < smallest) {
+			smallest = limit
+		}
+	}
+	if smallest == 0 {
+		return nil
+	}
+	return []data{{"MaxRequestBytes": smallest}}
+}
+
+// requestLimit is the buffer filter's max_request_bytes on the route of r, 0 when r's method has no limit: the
+// method's limit and the gRPC prefix, which a gRPC call's frame carries and the bridge writes before a Connect body.
+// It is counted in int64, so no sum can wrap; the format's largest limit keeps it within the uint32 Envoy reads.
+func requestLimit(r rpc.Route) int64 {
+	if r.MaxRequestBytes == 0 {
+		return 0
+	}
+	return int64(r.MaxRequestBytes) + model.GRPCPrefixBytes
+}
 
 // Generate returns the whole envoy.yaml as the one file, the configuration: Envoy loads no other file proxyfile
 // writes. Its error means a fragment did not fill or parse: a bug, never a problem in the input, which earlier stages
@@ -282,7 +312,11 @@ func health(service model.Service, protocol model.Protocol) data {
 }
 
 // routes is the route list every virtual host holds: the refused route (route-refused.yaml), then the plain routes in
-// the order written, with the RPC routes, sorted by path, at the place of the rpc entry.
+// the order written, with the RPC routes, sorted by path, at the place of the rpc entry. The route of a method with a
+// request limit follows, on its path, the route that refuses a GET (rpc-route-get.yaml), the one that refuses a request
+// whose path carries a query (rpc-route-query.yaml) and the three that refuse a compressed request
+// (rpc-route-compressed.yaml), each carrying the method route's metadata and question (carried). The five are filled
+// from one data value, the method's name, path and what they carry, and the compressed ones add their header to it.
 func (b *builder) routes(in generator.Input) []*yaml.Node {
 	g := in.Gateway
 	// The refusal of a dot segment with a parameter comes first, so no route of the file takes such a path.
@@ -290,17 +324,27 @@ func (b *builder) routes(in generator.Input) []*yaml.Node {
 	for _, route := range g.Routes {
 		if route.RPC != nil {
 			for _, r := range in.RPC {
+				limit := requestLimit(r)
+				carried, splices := b.carried(g, r, routeLimit(g, &route))
+				if limit > 0 {
+					refusal := data{"Name": r.Name, "Path": r.Path(), "Metadata": carried["Metadata"],
+						"Question": carried["Question"]}
+					routes = append(routes, b.fill("rpc-route-get.yaml", refusal, splices...),
+						b.fill("rpc-route-query.yaml", refusal, splices...))
+					for _, header := range compressionHeaders {
+						refusal["Header"] = header
+						routes = append(routes, b.fill("rpc-route-compressed.yaml", refusal, splices...))
+					}
+				}
 				routes = append(routes, b.fill("rpc-route.yaml", data{
 					"Name":      r.Name,
 					"Path":      r.Path(),
-					"Auth":      g.Auth != nil,
-					"Namespace": g.Envoy.Namespace,
-					"Action":    r.Action,
-					"Reports":   strings.Join(r.Reports, ","),
+					"Metadata":  carried["Metadata"],
+					"Question":  carried["Question"],
 					"Bridge":    g.Envoy.ConnectBridge,
-					"RateLimit": routeLimit(g, &route),
 					"Decorator": decorator(g, r.Name),
-				}, splice{"action", b.action(g, r.Target, model.GRPC, nil, route.RPC.Retries)}))
+					"Limit":     limit,
+				}, append([]splice{{"action", b.action(g, r.Target, model.GRPC, nil, route.RPC.Retries)}}, splices...)...))
 			}
 			continue
 		}
@@ -322,6 +366,31 @@ func (b *builder) routes(in generator.Input) []*yaml.Node {
 	}
 	return routes
 }
+
+// carried is what the route of r and each route that refuses a form of call to r's method carry for the filters before
+// the router, each filled once for the method: the metadata (rpc-route-metadata.yaml), which the rate limit filter
+// picks the rpc entry's bucket by, given bucket, and the auth-unavailable log line reads the action from; and the
+// header_mutation entry (rpc-route-question.yaml), which asks the auth check the method's action and reports. Its data
+// says which of the two a route holds, Metadata and Question, and its splices give each one held. A refused call is so
+// counted and asked about as the method's own call is, and only the answer differs.
+func (b *builder) carried(g *model.Gateway, r rpc.Route, bucket data) (data, []splice) {
+	values := data{"Auth": g.Auth != nil, "Namespace": g.Envoy.Namespace, "Action": r.Action,
+		"Reports": strings.Join(r.Reports, ","), "RateLimit": bucket}
+	metadata, question := g.Auth != nil || bucket != nil, g.Auth != nil && (r.Action != "" || len(r.Reports) > 0)
+	var splices []splice
+	if metadata {
+		splices = append(splices, splice{"metadata", b.fill("rpc-route-metadata.yaml", values)})
+	}
+	if question {
+		splices = append(splices, splice{"question", b.fill("rpc-route-question.yaml", values)})
+	}
+	return data{"Metadata": metadata, "Question": question}, splices
+}
+
+// compressionHeaders are the headers a caller names a request's compression in, in the order their refusal routes are
+// written: grpc-encoding for a gRPC call, content-encoding for a Connect unary call and connect-content-encoding for a
+// call in the Connect streaming form.
+var compressionHeaders = []string{"grpc-encoding", "content-encoding", "connect-content-encoding"}
 
 // refused is the route that refuses a dot segment with a parameter (route-refused.yaml). With check, the name of an
 // environment's check of an origin no list holds, it turns that check off; with "", it is the route every virtual

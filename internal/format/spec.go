@@ -608,4 +608,12 @@ var methodField = Field{Doc: "One RPC method.", Kind: Map, Fields: []Field{
 		Rule: "Sent to the check in `x-gateway-action`; empty when not written."},
 	withRule(texts("reports", "The reports the check is told for this method.", false),
 		"Sent to the check in `x-gateway-reports`. No report contains a comma, because the list is sent as one value joined by commas."),
+	// The largest is model.LargestRequestLimit: the Envoy output writes the limit and the 5 bytes of the gRPC prefix
+	// as a uint32. 0 is refused, because a method that leaves the key out has no limit already.
+	{Name: "max_request_bytes", Doc: "The largest request message, in bytes as serialized, the gateway passes to this method.",
+		Kind: Int, Min: 1, Max: model.LargestRequestLimit,
+		Rule: "No limit when not written. The Envoy output refuses any request to the method that names a compression " +
+			"other than `identity`, and a larger message, over HTTP/1.1, in a body with a gRPC frame prefix or one the " +
+			"Connect bridge converts, before the service reads it; for a body without one, over HTTP/2, and for a method " +
+			"that takes a stream of requests, see docs/limits.md. nginx and HAProxy refuse the key."},
 }}

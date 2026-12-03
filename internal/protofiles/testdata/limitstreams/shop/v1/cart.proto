@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package shop.v1;
+
+import "google/protobuf/descriptor.proto";
+
+// Watch streams its answers and sets a request limit, which counts its one request; Sync takes a stream of requests
+// and sets none.
+message Route {
+  string action = 1;
+  uint32 max_request_bytes = 3;
+}
+
+extend google.protobuf.MethodOptions {
+  Route route = 50000;
+}
+
+service CartService {
+  rpc Watch(Empty) returns (stream Empty) {
+    option (shop.v1.route) = {action: "use", max_request_bytes: 2048};
+  }
+  rpc Sync(stream Empty) returns (Empty) {
+    option (shop.v1.route) = {action: "use"};
+  }
+}
+
+message Empty {}

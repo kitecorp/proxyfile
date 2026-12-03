@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package shop.v1;
+
+import "google/protobuf/descriptor.proto";
+
+// AddItem sets the largest request limit a method may set: 4294967290, which with the 5 bytes of the gRPC prefix is
+// 4294967295, the largest uint32.
+message Route {
+  string action = 1;
+  uint32 max_request_bytes = 3;
+}
+
+extend google.protobuf.MethodOptions {
+  Route route = 50000;
+}
+
+service CartService {
+  rpc AddItem(Empty) returns (Empty) {
+    option (shop.v1.route) = {action: "use", max_request_bytes: 4294967290};
+  }
+}
+
+message Empty {}

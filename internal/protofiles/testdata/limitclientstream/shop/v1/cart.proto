@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package shop.v1;
+
+import "google/protobuf/descriptor.proto";
+
+// Upload takes a stream of requests and sets a request limit; AddItem, a unary method, sets one too.
+message Route {
+  string action = 1;
+  uint32 max_request_bytes = 3;
+}
+
+extend google.protobuf.MethodOptions {
+  Route route = 50000;
+}
+
+service CartService {
+  rpc AddItem(Empty) returns (Empty) {
+    option (shop.v1.route) = {action: "use", max_request_bytes: 2048};
+  }
+  rpc Upload(stream Empty) returns (Empty) {
+    option (shop.v1.route) = {action: "use", max_request_bytes: 2048};
+  }
+}
+
+message Empty {}

@@ -630,9 +630,13 @@ var nginxTarget = Target{Name: "nginx", Title: "nginx", Keys: map[string]Support
 	// A value holding " or $ reaches the check as written, as through Envoy (quoted, and $ as ${pf_dollar}).
 	"rpc.methods[].action":  {Level: Supported},
 	"rpc.methods[].reports": {Level: Supported},
-	"rpc.proto":             {Level: Supported},
-	"rpc.proto.roots":       {Level: Supported},
-	"rpc.proto.option":      {Level: Supported},
+	// This version's nginx file writes no body limit on a method's location; refused, so a limit is never dropped
+	// without a word. render.Read refuses it in a .proto option's field too, through rpc.Tree.
+	"rpc.methods[].max_request_bytes": {Level: Refused,
+		Note: "not written by this version's nginx generator; leave max_request_bytes out, or render it for envoy"},
+	"rpc.proto":        {Level: Supported},
+	"rpc.proto.roots":  {Level: Supported},
+	"rpc.proto.option": {Level: Supported},
 
 	// The fields measured on nginx 1.30.6 and 1.31.8 beside Envoy 1.40.2 for a served request, a service's 404 and 503,
 	// a host no environment names, the requests each refuses before a route, an id and a Host holding 0xE9 or a quote, a
