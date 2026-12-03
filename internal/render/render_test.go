@@ -916,8 +916,9 @@ func TestRetryPolicy(t *testing.T) {
   retry_host_predicate: [{name: envoy.retry_host_predicates.previous_hosts,
     typed_config: {"@type": type.googleapis.com/envoy.extensions.retry.host.previous_hosts.v3.PreviousHostsPredicate}}],
   host_selection_retry_max_attempts: 20}`
-	// 0 the refusal, 1 accounts-events, 2 to 4 the RPC routes (accounts, then shop's two), 5 accounts-webhooks, 6
-	// catalog, 7 shop.
+	// 0 the refusal, 1 accounts-events, 2 to 9 the RPC routes (accounts, then the routes that refuse a GET, a query and,
+	// three of them, a compressed call to AddItem, whose max_request_bytes they serve, then shop's two), 10
+	// accounts-webhooks, 11 catalog, 12 shop.
 	routes := []any{"static_resources", "listeners", 0, "filter_chains", 0, "filters", 0, "typed_config", "route_config",
 		"virtual_hosts", 0, "routes"}
 	cases := []struct {
@@ -925,13 +926,13 @@ func TestRetryPolicy(t *testing.T) {
 		route int
 		want  string // the route's action
 	}{
-		{name: "a route's retries, to a service with two backends", route: 7,
+		{name: "a route's retries, to a service with two backends", route: 12,
 			want: "{cluster: shop_http, timeout: 0s, idle_timeout: 90s, retry_policy: " + policy + "}"},
-		{name: "the rpc entry's retries, to a service with two backends", route: 4,
+		{name: "the rpc entry's retries, to a service with two backends", route: 9,
 			want: "{cluster: shop_grpc, timeout: 0s, idle_timeout: 90s, retry_policy: " + policy + "}"},
 		{name: "the rpc entry's retries, to a service with one backend", route: 2,
 			want: `{cluster: accounts_grpc, host_rewrite_literal: "127.0.0.1:7070", timeout: 0s, idle_timeout: 90s, retry_policy: ` + policy + "}"},
-		{name: "a route without retries", route: 6, want: "{cluster: catalog_http, timeout: 0s, idle_timeout: 90s}"},
+		{name: "a route without retries", route: 11, want: "{cluster: catalog_http, timeout: 0s, idle_timeout: 90s}"},
 	}
 	files, problems := render(requestFor(t, "full/yaml", "envoy.yaml"))
 	if problems != nil {

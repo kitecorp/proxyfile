@@ -1,0 +1,17 @@
+# The header_mutation entry of an RPC method's route (rpc-route.yaml) and of each route before it that refuses a form
+# of call to a method with a request limit (rpc-route-get.yaml, rpc-route-query.yaml, rpc-route-compressed.yaml). It is
+# filled once for the method and given to each of those routes as $question, so the auth check is asked the same
+# question on each: the method's action and reports, in the x-gateway- headers it adds. The router removes those
+# headers after every filter, so no service sees them (listener.yaml).
+{
+  "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute,
+  mutations: {request_mutations: [
+{{- with .Action}}
+    {append: {header: {key: x-gateway-action, value: {{q .}}}, append_action: OVERWRITE_IF_EXISTS_OR_ADD}}
+{{- end}}
+{{- if and .Action .Reports}},{{end}}
+{{- with .Reports}}
+    {append: {header: {key: x-gateway-reports, value: {{q .}}}, append_action: OVERWRITE_IF_EXISTS_OR_ADD}}
+{{- end}}
+  ]}
+}

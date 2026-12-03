@@ -1,0 +1,34 @@
+# The first of the routes right before the route of each RPC method with a request limit (rpc-route.yaml), on the same
+# exact path: it answers 405 to a GET, and the route after it (rpc-route-query.yaml) 400 to a request of any other
+# method whose path carries a query, so a method with a limit takes its message in a request body only. A Connect GET
+# carries its message in the query: the Connect bridge turns a request whose query holds connect=v1 into a POST whose
+# message is the query's message, compressed as its compression parameter says (Envoy 1.40.2,
+# connect_grpc_bridge/filter.cc lines 299 to 343), and the buffer filter holds and counts no request that ends with
+# its headers (buffer/buffer_filter.cc lines 52 to 55), so the method's limit would not count that message at all.
+#
+# It matches the method GET exactly, never every method but POST, so a request of any other method, a browser's
+# preflight OPTIONS among them, goes on to the routes after it as before; the query route refuses only one whose path
+# carries a query. The router answers with the status (route_components.proto, DirectResponseAction) and adds the
+# route's response_headers_to_add to that answer (router.cc line 561, finalizeResponseHeaders), here allow: POST, which
+# HTTP requires of a 405 (RFC 9110, section 15.5.6).
+#
+# It carries the rpc entry's name, as the method's route does, and the method route's metadata and header_mutation
+# entry, $metadata and $question, filled once for the method (generate.go, carried). The rate limit filter picks a
+# request's bucket by the id in its route's metadata, and a route with no id is never limited
+# (filter-local-ratelimit.yaml), so a refused call is counted in the rpc entry's bucket, and the auth check is asked
+# about it as about the method's own call; only the answer differs. It turns on neither the buffer filter, the bridge
+# nor its Lua filter, so a Connect GET gets the 405 as it is.
+#
+# Written in flow style, so the generated file holds it on one line.
+{
+  name: {{q .Name}},
+  match: {path: {{q .Path}}, headers: [{name: ":method", string_match: {exact: "GET"}}]},
+{{- if .Metadata}}
+  metadata: $metadata,
+{{- end}}
+{{- if .Question}}
+  typed_per_filter_config: {envoy.filters.http.header_mutation: $question},
+{{- end}}
+  direct_response: {status: 405},
+  response_headers_to_add: [{header: {key: "allow", value: "POST"}}]
+}

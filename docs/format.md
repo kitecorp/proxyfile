@@ -97,7 +97,7 @@ rpc:
   methods:
     - {service: example.shop.v1.CartService, method: GetCart, action: browse}
     - {service: example.accounts.v1.ProfileService, method: GetProfile}
-    - {service: example.shop.v1.CartService, method: AddItem, action: buy, reports: [browse]}
+    - {service: example.shop.v1.CartService, method: AddItem, action: buy, reports: [browse], max_request_bytes: 2048}
 log: {status_from: 400, sample: 1%}
 tracing:
   provider:
@@ -263,3 +263,11 @@ writes none: the check is told the connection's scheme, whatever the client writ
 `:scheme` or its own `X-Forwarded-Proto` ([What the check is told](auth.md#what-the-check-is-told)), where 2.2.0 told
 it the request's own. Such an nginx file's `nginx.conf` changes too. Until a file is rendered again, `proxyfile check`
 reports its 2.2.0 output as different. HAProxy's files do not change.
+
+## After 2.3.1
+
+2.4 adds one key, `rpc.methods[].max_request_bytes`, which a `.proto` option's message can hold as a field of that name
+too: the largest request message a method is passed ([A method's request limit](limits.md#a-methods-request-limit)). A
+file that sets it nowhere renders byte for byte as 2.3.1 renders it, for each target, and so does its RPC table.
+`--target nginx` and `--target haproxy` refuse a file that sets it, naming the key where it is written, in the
+proxyfile, a methods file or a `.proto` file; leave it out, or render the file for Envoy.

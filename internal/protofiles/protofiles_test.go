@@ -1,6 +1,7 @@
 package protofiles
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/kitecorp/proxyfile/v2/internal/model"
+	"github.com/kitecorp/proxyfile/v2/internal/rpc"
 	"github.com/kitecorp/proxyfile/v2/internal/testsupport"
 )
 
@@ -137,6 +139,68 @@ func TestMethods(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A method's request limit is the field max_request_bytes of the option's message, read as the reports are: from a
+// message that has the field, on a method that sets it, and 0 on a method that leaves it out. The field must hold one
+// uint32, as the methods file's key holds a whole number, so a message whose field holds anything else is refused at
+// the option key, where the option's form is checked. The root is written at g.yaml:8:23 and the option at
+// g.yaml:8:39, as in TestMethods.
+func TestProtoOptionLimit(t *testing.T) {
+	cases := []struct {
+		name, root string
+		path       string // the method whose limit the row reads
+		// want is the method's limit, as "max_request_bytes N", or the problems.
+		want []string
+	}{
+		{name: "a method that sets the limit", root: "testdata/limit", path: "/shop.v1.CartService/AddItem",
+			want: []string{"max_request_bytes 2048"}},
+		{name: "a method that leaves it out", root: "testdata/limit", path: "/shop.v1.CartService/GetCart",
+			want: []string{"max_request_bytes 0"}},
+		{name: "a field that holds a string", root: "testdata/limittext", path: "/shop.v1.CartService/AddItem", want: []string{
+			"g.yaml:8:39: the field max_request_bytes of the option's message shop.v1.Route is not one uint32",
+		}},
+		// The buffer filter holds a request until it ends, so on a method that takes a stream of requests the limit
+		// would count the whole stream, and the service would read no message until the client ends it. Such a method
+		// is refused at its own line when it sets the limit; one that streams its answers is read as a unary one.
+		{name: "a client-streaming method that sets the limit", root: "testdata/limitclientstream", path: "/shop.v1.CartService/AddItem",
+			want: []string{"testdata/limitclientstream/shop/v1/cart.proto:21:3: the field max_request_bytes of the option's message " +
+				"shop.v1.Route must be 0 on shop.v1.CartService/Upload, which takes a stream of requests; it sets 2048"}},
+		{name: "a server-streaming method that sets the limit", root: "testdata/limitstreams", path: "/shop.v1.CartService/Watch",
+			want: []string{"max_request_bytes 2048"}},
+		{name: "a client-streaming method that leaves it out", root: "testdata/limitstreams", path: "/shop.v1.CartService/Sync",
+			want: []string{"max_request_bytes 0"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			methods, _, problems := Methods(Source{Roots: []Root{{Dir: c.root, Pos: model.Pos{File: "g.yaml", Line: 8, Column: 23}}},
+				Option: "shop.v1.route", OptionPos: model.Pos{File: "g.yaml", Line: 8, Column: 39}})
+			if methods != nil && problems != nil {
+				t.Errorf("Methods returned methods %v next to problems", methods)
+			}
+			got := testsupport.ProblemStrings(problems)
+			for _, m := range methods {
+				if "/"+m.Service+"/"+m.Method == c.path {
+					got = append(got, fmt.Sprintf("max_request_bytes %d", limitOf(t, m)))
+				}
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("the limit or the problems = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// limitOf is m's request limit as the RPC table writes it for m's route, or 0 when the table writes none: a limit read
+// from a .proto option is the one the routes carry, and the table is where a route's limit is written out.
+func limitOf(t *testing.T, m rpc.Method) uint64 {
+	t.Helper()
+	var rows []map[string]any
+	if err := json.Unmarshal(rpc.Table([]rpc.Route{{Method: m}}), &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("the RPC table of %s/%s does not read back as one row: %v", m.Service, m.Method, err)
+	}
+	limit, _ := rows[0]["max_request_bytes"].(float64)
+	return uint64(limit)
 }
 
 // A root that is a symbolic link whose target is missing cannot be read, as a missing directory cannot: the proxyfile's

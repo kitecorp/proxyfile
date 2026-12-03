@@ -1,0 +1,14 @@
+# A route before the rpc entry that takes every path of shop.v1.CartService, and methods that write no
+# max_request_bytes: such a file is not refused, and renders as it did before a route there was checked.
+listen: 8000
+services:
+  cart: {http: 5000, grpc: 5001}
+origins:
+  all: {hosts: [localhost]}
+routes:
+  - {name: cart, prefix: /shop.v1.CartService/, to: cart}
+  - rpc: {to: {"shop.v1.*": cart}}
+rpc:
+  methods:
+    - {service: shop.v1.CartService, method: AddItem, action: use}
+    - {service: shop.v1.CartService, method: GetCart}

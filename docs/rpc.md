@@ -6,6 +6,15 @@
 A `rate_limit` on the rpc entry is one limit for every method the entry routes: all of them take their tokens from one
 bucket ([Rate limits](routes.md#rate-limits)).
 
+A method's `max_request_bytes` is the largest request message, in bytes as serialized, the gateway passes to that
+method, over HTTP/1.1, in a body with a gRPC frame prefix or one the Connect bridge converts; for a body without one,
+over HTTP/2, and for a method that takes a stream of requests, see [A method's request
+limit](limits.md#a-methods-request-limit). Such a method takes its message in a request body only: the Envoy output
+answers a `GET` to it with `405` and `allow: POST`, a request of any other method whose path carries a query string
+with `400`, and a request that names a compression other than `identity`, by `grpc-encoding`, `content-encoding` or
+the Connect streaming form's `connect-content-encoding`, with `415`, which a gRPC call gets as HTTP `200` with
+`grpc-status` 2. Only the Envoy output writes the key; nginx and HAProxy refuse it.
+
 <!-- keys: rpc -->
 | Key | Meaning | Rule | Class |
 |---|---|---|---|
@@ -15,6 +24,7 @@ bucket ([Rate limits](routes.md#rate-limits)).
 | `rpc.methods[].method` | The method's name. | Required. A method name such as AddItem. | core |
 | `rpc.methods[].action` | The action the check is told for this method. | Text. Sent to the check in `x-gateway-action`; empty when not written. | core |
 | `rpc.methods[].reports` | The reports the check is told for this method. | A list; each item is text. Sent to the check in `x-gateway-reports`. No report contains a comma, because the list is sent as one value joined by commas. | core |
+| `rpc.methods[].max_request_bytes` | The largest request message, in bytes as serialized, the gateway passes to this method. | A whole number from 1 to 4294967290. No limit when not written. The Envoy output refuses any request to the method that names a compression other than `identity`, and a larger message, over HTTP/1.1, in a body with a gRPC frame prefix or one the Connect bridge converts, before the service reads it; for a body without one, over HTTP/2, and for a method that takes a stream of requests, see docs/limits.md. nginx and HAProxy refuse the key. | core |
 | `rpc.proto` | The RPC methods, read from the .proto files under roots: each method that carries the method option named by option. | A mapping. Compiled each time proxyfile runs. Not given with `--rpc-methods`. Exactly one of `methods` and `proto` is written. | core |
 | `rpc.proto.roots` | The directories of .proto files, each an import root: relative to the proxyfile's directory, or absolute. | Required. A list; each item is text. Not empty, and no directory written twice. A root may not contain another, because the files under both would be compiled twice. Each is an import root, as protoc's `--proto_path` is: a file's import path is its path under its root, written with `/`. A relative directory is read from the proxyfile's own directory, as `origins: <file>` is, also when the key is written in an included file; an absolute one as written. | core |
 | `rpc.proto.option` | The full name of the method option that marks a method the gateway routes. | Required. An option's full name such as example.gateway.v1.route. Written `<package>.<name>`, with no leading dot. | core |
@@ -32,7 +42,7 @@ written as `rpc.methods`, it is the same list.
 [
   {"service": "example.shop.v1.CartService", "method": "GetCart", "action": "browse"},
   {"service": "example.accounts.v1.ProfileService", "method": "GetProfile"},
-  {"service": "example.shop.v1.CartService", "method": "AddItem", "action": "buy", "reports": ["browse"]}
+  {"service": "example.shop.v1.CartService", "method": "AddItem", "action": "buy", "reports": ["browse"], "max_request_bytes": 2048}
 ]
 ```
 
@@ -43,6 +53,7 @@ written as `rpc.methods`, it is the same list.
 | `method` | The method's name. | Required. A method name such as AddItem. | core |
 | `action` | The action the check is told for this method. | Text. Sent to the check in `x-gateway-action`; empty when not written. | core |
 | `reports` | The reports the check is told for this method. | A list; each item is text. Sent to the check in `x-gateway-reports`. No report contains a comma, because the list is sent as one value joined by commas. | core |
+| `max_request_bytes` | The largest request message, in bytes as serialized, the gateway passes to this method. | A whole number from 1 to 4294967290. No limit when not written. The Envoy output refuses any request to the method that names a compression other than `identity`, and a larger message, over HTTP/1.1, in a body with a gRPC frame prefix or one the Connect bridge converts, before the service reads it; for a body without one, over HTTP/2, and for a method that takes a stream of requests, see docs/limits.md. nginx and HAProxy refuse the key. | core |
 <!-- /keys -->
 
 A method listed twice is a problem.
@@ -135,17 +146,23 @@ What proxyfile does with the keys, in this order, each step only when the steps 
    method declared twice never reaches the routes), an option used where its type does not fit.
 5. It finds the option by its full name among the compiled files. It extends `google.protobuf.MethodOptions` and holds
    one message, and that message has a field `action` that holds one string; anything else is a problem. A field
-   `reports` is optional; when the message has it, it holds a list of strings. Other fields of the message are left
-   alone.
-6. It routes each method of each compiled service that carries the option, with the option's `action`, and its
-   `reports` when the message has that field (none otherwise). A method without the option is not routed. A method
-   whose option leaves `action` empty is routed with the empty action, as a methods-file entry with no `action` is.
+   `reports` is optional; when the message has it, it holds a list of strings. A field `max_request_bytes` is optional
+   too; when the message has it, it holds one `uint32`. Other fields of the message are left alone.
+6. It routes each method of each compiled service that carries the option, with the option's `action`, its `reports`
+   when the message has that field (none otherwise), and its `max_request_bytes` when the message has that field and
+   the method sets it, or the field declares a default, above 0 (no limit otherwise, as a methods-file entry with no
+   `max_request_bytes` has none). A value above 4294967290 is a problem at the option key, naming the method and its
+   value: the Envoy output writes the limit with the 5 bytes of the gRPC prefix, and Envoy reads that as a `uint32`. A
+   method that takes a stream of requests and has a limit above 0 is a problem at the method: the limit would count
+   the whole stream. A method without the option is not routed. A method whose option leaves `action` empty is routed
+   with the empty action, as a methods-file entry with no `action` is.
 7. It sorts the methods by path, `/<service>/<method>`, in byte order, and hands them on.
 
 Accepted without a word: a method without the option; an option whose message has no `reports` field (then no method
-reports anything); a method whose `action` is empty; an option that no method carries, which routes nothing, as
+reports anything), or no `max_request_bytes` field (then no method has a request limit); a method whose `action` is
+empty; an option that no method carries, which routes nothing, as
 `methods: []` does; a file that declares no service and that no such file imports, even one whose imports name no
-file; every field of the option's message other than `action` and `reports`.
+file; every field of the option's message other than `action`, `reports` and `max_request_bytes`.
 
 The syntax is fixed, with no key: proxyfile reads proto2, proto3 and edition 2023 files, and a file in edition 2024 is
 a compile error. It reads no descriptor set, no `buf.yaml` and nothing from the network: only the files under the
@@ -175,6 +192,9 @@ its root, resolved against the proxyfile's directory, joined with its import pat
 | The option does not hold one message | the `option` key | `the option o.v1.route holds a string, not one message`, or `holds a list of messages, not one` |
 | No `action` that holds one string | the `option` key | `the option's message o.v1.Route has no field action that holds one string` |
 | A `reports` that is not a list of strings | the `option` key | `the field reports of the option's message o.v1.Route is not a list of strings` |
+| A `max_request_bytes` that is not one `uint32` | the `option` key | `the field max_request_bytes of the option's message o.v1.Route is not one uint32` |
+| A method's `max_request_bytes` above 4294967290 | the `option` key | `the field max_request_bytes of the option's message o.v1.Route must be a whole number from 0 to 4294967290; o.v1.S/M sets 4294967291` |
+| A method that takes a stream of requests with a `max_request_bytes` above 0 | the method | `the field max_request_bytes of the option's message o.v1.Route must be 0 on o.v1.S/M, which takes a stream of requests; it sets 2048` |
 | An `action` or a report that holds a control character other than tab | the method | `the action "a\nb" contains a newline; no key or value may hold a control character other than tab`, as for a key or a value of a file |
 
 `check` compiles the sources as `render` does, so a change to a routed method makes `check` fail until the next
@@ -184,13 +204,14 @@ its root, resolved against the proxyfile's directory, joined with its import pat
 
 `--rpc-table` writes the routes as JSON for other programs to read, for example one that answers the check. It is a JSON
 array with one object per line, sorted by path, and it ends with a newline. Each object has `service`, `method`,
-`action` (empty when not written), `reports` (empty when not written) and `cluster`, the cluster the call goes to. With
-no methods the table is `[]`. This is the table of the methods above:
+`action` (empty when not written), `reports` (empty when not written), `max_request_bytes` for a method with a request
+limit alone, and `cluster`, the cluster the call goes to. With no methods the table is `[]`. This is the table of the
+methods above:
 
 ```json
 [
   {"service": "example.accounts.v1.ProfileService", "method": "GetProfile", "action": "", "reports": [], "cluster": "accounts_grpc"},
-  {"service": "example.shop.v1.CartService", "method": "AddItem", "action": "buy", "reports": ["browse"], "cluster": "shop_grpc"},
+  {"service": "example.shop.v1.CartService", "method": "AddItem", "action": "buy", "reports": ["browse"], "max_request_bytes": 2048, "cluster": "shop_grpc"},
   {"service": "example.shop.v1.CartService", "method": "GetCart", "action": "browse", "reports": [], "cluster": "shop_grpc"}
 ]
 ```

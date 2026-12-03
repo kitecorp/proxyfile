@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package shop.v1;
+
+import "google/protobuf/descriptor.proto";
+
+// The route option's message with a request limit beside the action: AddItem sets the limit, GetCart leaves it out.
+message Route {
+  string action = 1;
+  uint32 max_request_bytes = 3;
+}
+
+extend google.protobuf.MethodOptions {
+  Route route = 50000;
+}
+
+service CartService {
+  rpc AddItem(Empty) returns (Empty) {
+    option (shop.v1.route) = {action: "use", max_request_bytes: 2048};
+  }
+  rpc GetCart(Empty) returns (Empty) {
+    option (shop.v1.route) = {action: "use"};
+  }
+}
+
+message Empty {}

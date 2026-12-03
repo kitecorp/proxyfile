@@ -1,0 +1,10 @@
+# The metadata of an RPC method's route (rpc-route.yaml) and of each route before it that refuses a form of call to a
+# method with a request limit (rpc-route-get.yaml, rpc-route-query.yaml, rpc-route-compressed.yaml). It is filled once
+# for the method and given to each of those routes as $metadata, so they carry the same. With auth.ask it keeps the
+# method's action for the auth-unavailable log line (log-auth-unavailable.yaml), and with a rate limit on the rpc
+# entry it names the entry's bucket under the rate-limit namespace, the id the rate limit filter picks a request's
+# bucket by (filter-local-ratelimit.yaml).
+{filter_metadata: { {{- if .Auth}}{{q .Namespace}}: {action: {{q .Action}}}{{end}}
+{{- if and .Auth .RateLimit}}, {{end}}
+{{- with .RateLimit}}{{q .Namespace}}: { {{- .By}}: {{q .ID}}}{{end -}}
+}}

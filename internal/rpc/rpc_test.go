@@ -170,8 +170,12 @@ func TestResolve(t *testing.T) {
 		{name: "methods file keys", example: "../../examples/full/yaml/proxyfile.yaml", methods: `[{"service": "a.B", "methd": "M"}]`,
 			want: []string{
 				`m.json:1:2: "method" is required here`,
-				`m.json:1:21: unknown key "methd"; known here: action, method, reports, service`,
+				`m.json:1:21: unknown key "methd"; known here: action, max_request_bytes, method, reports, service`,
 			}},
+		// A method's request limit is at least one byte; one left out is no limit, so 0 has no meaning of its own.
+		{name: "a request limit of 0", example: "../../examples/full/yaml/proxyfile.yaml",
+			methods: `[{"service": "a.B", "method": "M", "max_request_bytes": 0}]`,
+			want:    []string{`m.json:1:57: "max_request_bytes" must be a whole number from 1 to 4294967290`}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -274,6 +278,55 @@ func TestTable(t *testing.T) {
 		if got := string(rpc.Table(c.routes)); got != c.want {
 			t.Errorf("%s: Table() = %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// cart sends the package shop.v1 to the service cart, whose gRPC cluster is cart_grpc.
+var cart = testsupport.Document{
+	"listen: 8000",
+	"services:",
+	"  cart: {grpc: 5001}",
+	"origins: origins.json",
+	"routes:",
+	"  - rpc:",
+	"      to:",
+	"        shop.v1.*: cart",
+}
+
+// A method's max_request_bytes reaches the RPC table between reports and cluster, and only on a method that writes it,
+// so a table whose methods write none holds the bytes it held before the key. The methods are read from a methods
+// file, so the limit in the table is the one ReadMethods read.
+func TestTableWritesTheLimitOnlyWhereAMethodHasOne(t *testing.T) {
+	dir := t.TempDir()
+	proxyfile := filepath.Join(dir, "g.yaml")
+	testsupport.WriteFile(t, proxyfile, cart.String())
+	file, problems := read.Proxyfile(proxyfile)
+	if problems != nil {
+		t.Fatalf("read.Proxyfile problems = %q, want none", testsupport.ProblemStringsIn(dir, problems))
+	}
+	methodsFile := filepath.Join(dir, "m.json")
+	testsupport.WriteFile(t, methodsFile, testsupport.Document{
+		`[`,
+		`  {"service": "shop.v1.CartService", "method": "AddItem", "action": "use", "max_request_bytes": 2048},`,
+		`  {"service": "shop.v1.CartService", "method": "GetCart"}`,
+		`]`,
+	}.String())
+	methods, _, problems := rpc.ReadMethods(methodsFile)
+	if problems != nil {
+		t.Fatalf("ReadMethods problems = %q, want none", testsupport.ProblemStringsIn(dir, problems))
+	}
+	routes, problems := rpc.Resolve(file.Gateway, methods)
+	if problems != nil {
+		t.Fatalf("Resolve problems = %q, want none", testsupport.ProblemStringsIn(dir, problems))
+	}
+	want := testsupport.Document{
+		`[`,
+		`  {"service": "shop.v1.CartService", "method": "AddItem", "action": "use", "reports": [], "max_request_bytes": 2048, "cluster": "cart_grpc"},`,
+		`  {"service": "shop.v1.CartService", "method": "GetCart", "action": "", "reports": [], "cluster": "cart_grpc"}`,
+		`]`,
+	}.String()
+	if got := string(rpc.Table(routes)); got != want {
+		t.Errorf("Table() = %q, want %q", got, want)
 	}
 }
 

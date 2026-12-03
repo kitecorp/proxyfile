@@ -26,7 +26,10 @@ The rpc entry (`- rpc:` in YAML, `{ rpc { ... } }` in HOCON) is a place in the l
 of `rpc.methods`, of the `.proto` files `rpc.proto` reads, or of the methods file, matched on the exact path a call
 carries, `/<package>.<Service>/<Method>`. Those routes are sorted by path and written where the entry stands, so a
 plain route written above the entry is tried before the RPC routes, and one written below it after them. A file has
-at most one rpc entry, and it needs methods from exactly one of `rpc.methods`, `rpc.proto` and `--rpc-methods`.
+at most one rpc entry, and it needs methods from exactly one of `rpc.methods`, `rpc.proto` and `--rpc-methods`. A
+plain route above the entry whose `prefix`, `path` or `pattern` takes the path of a method with `max_request_bytes`
+is a problem, whatever its `method`, because that method's limit is held by its own route
+([A method's request limit](limits.md#a-methods-request-limit)).
 
 A method goes to the mapping with its exact service name if there is one. Otherwise it goes to the matching pattern with
 the longest text, and `*` is last. The order in which the patterns are written does not matter. A method that no

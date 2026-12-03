@@ -373,9 +373,13 @@ var haproxyTarget = Target{Name: "haproxy", Title: "HAProxy", Keys: map[string]S
 	"rpc.methods[].method":  {Level: Supported},
 	"rpc.methods[].action":  {Level: Supported},
 	"rpc.methods[].reports": {Level: Supported},
-	"rpc.proto":             {Level: Supported},
-	"rpc.proto.roots":       {Level: Supported},
-	"rpc.proto.option":      {Level: Supported},
+	// This version's HAProxy file writes no body limit on a method's path; refused, so a limit is never dropped
+	// without a word. render.Read refuses it in a .proto option's field too, through rpc.Tree.
+	"rpc.methods[].max_request_bytes": {Level: Refused,
+		Note: "not written by this version's HAProxy generator; leave max_request_bytes out, or render it for envoy"},
+	"rpc.proto":        {Level: Supported},
+	"rpc.proto.roots":  {Level: Supported},
+	"rpc.proto.option": {Level: Supported},
 
 	// Every file logs every request of the public listener on standard output, as the Envoy output does with no log key,
 	// in a log-format of HAProxy's own fields that leaves out what defaults.md promises no line holds; with log,

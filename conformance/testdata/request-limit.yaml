@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=../../schema/proxyfile.schema.json
+# The conformance battery's file for a method's request limit (rpc.methods[].max_request_bytes): shop's gRPC port at
+# its two addresses in the world, the package example.shop.v1 routed to it, and AddItem limited to 2,048 bytes, as
+# examples/full limits it, with the Connect bridge on. It runs the scenario of a method's request limit alone, and only
+# Envoy's entry runs it: the nginx and HAProxy generators refuse the key. It writes no tls, so the battery's clients
+# reach it in plain HTTP.
+listen: 10000
+admin: 9901
+services:
+  shop:
+    grpc: 8081
+    addresses: ["10.0.1.11", "10.0.1.12"]
+origins:
+  local: {hosts: [127.0.0.1, localhost]}
+routes:
+  - rpc: {to: {"example.shop.*": shop}}
+rpc:
+  methods:
+    - {service: example.shop.v1.CartService, method: AddItem, max_request_bytes: 2048}
+envoy: {connect_bridge: true}

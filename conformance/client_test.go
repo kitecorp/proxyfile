@@ -251,10 +251,15 @@ func (w *world) offering(offer tlsOffer) *http.Client {
 }
 
 // readEcho returns what the stub that wrote the answer received, or nil when no stub wrote it: a stub's echo is a
-// JSON object naming its service, sent as field 1 of the message when the answer is gRPC.
+// JSON object naming its service, sent as field 1 of the message when the answer is gRPC, and so as field 1 of the
+// whole body when the answer is a Connect call's in protobuf, which the Connect bridge makes of the stub's gRPC answer
+// by taking the message out of its frame.
 func readEcho(contentType string, body []byte) *echo {
-	if strings.HasPrefix(contentType, "application/grpc") {
+	switch {
+	case strings.HasPrefix(contentType, "application/grpc"):
 		body = field1(body)
+	case contentType == "application/proto":
+		body = messageField1(body)
 	}
 	var e echo
 	if json.Unmarshal(body, &e) != nil || e.Service == "" {
@@ -269,7 +274,7 @@ func readEcho(contentType string, body []byte) *echo {
 }
 
 // field1 returns the bytes of field 1 of the one message in a gRPC body, or nil. The body is a flag byte, the
-// message's length as a big-endian uint32 and the message; field 1 is the tag 0a, a varint length and the bytes.
+// message's length as a big-endian uint32 and the message.
 func field1(body []byte) []byte {
 	if len(body) < 5 {
 		return nil
@@ -279,7 +284,11 @@ func field1(body []byte) []byte {
 	if uint64(len(message)) < uint64(length) {
 		return nil
 	}
-	message = message[:length]
+	return messageField1(message[:length])
+}
+
+// messageField1 returns the bytes of field 1 of message, or nil: the tag 0a, a varint length and the bytes.
+func messageField1(message []byte) []byte {
 	if len(message) < 2 || message[0] != 0x0a {
 		return nil
 	}

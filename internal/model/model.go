@@ -1,6 +1,9 @@
 package model
 
-import "strings"
+import (
+	"math"
+	"strings"
+)
 
 // Gateway is one proxyfile after reading: every default filled in and every rule checked. Each value a rule or a
 // later stage may name in a problem keeps the position it was written at; a default that was not written has no
@@ -277,6 +280,17 @@ type RPCTarget struct {
 	RouteName string // "<service>-rpc" when not written
 	Pos       Pos    // the pattern
 }
+
+// GRPCPrefixBytes is the prefix of a gRPC message: a flag byte and the message's length as a big-endian uint32. A
+// method's request limit counts the message alone, and a gRPC call's frame carries the prefix before it, as the
+// Connect bridge writes it before a Connect call's body, so the Envoy output's limit on the method's route is the
+// method's limit and these bytes.
+const GRPCPrefixBytes = 5
+
+// LargestRequestLimit is the largest request limit a method may set, rpc.methods[].max_request_bytes or the field of
+// that name of a .proto option's message: Envoy reads the route's limit, this and GRPCPrefixBytes, as a uint32
+// (buffer.proto, Buffer.max_request_bytes), whose largest is 4294967295.
+const LargestRequestLimit = math.MaxUint32 - GRPCPrefixBytes
 
 type Log struct {
 	StatusFrom    int64

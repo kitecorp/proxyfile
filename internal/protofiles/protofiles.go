@@ -1,5 +1,5 @@
 // Package protofiles reads a gateway's RPC methods from .proto files: it compiles them in memory and returns each
-// method that carries a method option named by its full name, with that option's action and reports.
+// method that carries a method option named by its full name, with that option's action, reports and request limit.
 package protofiles
 
 import (
@@ -281,9 +281,12 @@ func withImports(files linker.Files) linker.Files {
 }
 
 // routed returns each method of the compiled services that carries the option, sorted by path, or the problems of the
-// methods whose action or report holds a control character other than tab. Those are refused here, at the method, as
-// the reader refuses one in any key or value of a file (model.Problems.RefuseControl), because the action and the
-// reports are read from the .proto files and never pass through that reader.
+// methods whose action or report holds a control character other than tab, or whose request limit is past the largest.
+// Those are refused here, as the reader refuses them in a file, because the action, the reports and the limit are read
+// from the .proto files and never pass through that reader or the format check: a control character at the method
+// (model.Problems.RefuseControl), and a limit at the option key, beside the other problems of the option's message,
+// naming the method and its value, because the key is in the proxyfile and the value in a .proto file. Its range starts
+// at 0, where the format's starts at 1, because a method that leaves the field out reads as 0, which is no limit.
 func routed(sources map[string]*source, files linker.Files, s Source) ([]rpc.Method, []model.Problem) {
 	types := withImports(files).AsResolver()
 	route, err := option(types, s.Option)
@@ -318,6 +321,25 @@ func routed(sources map[string]*source, files linker.Files, s Source) ([]rpc.Met
 						problems.RefuseControl(pos, "the report", report)
 					}
 				}
+				if route.maxRequestBytes != nil {
+					// option checked that the field holds one uint32.
+					limit := value.Get(route.maxRequestBytes).Uint()
+					if limit > model.LargestRequestLimit {
+						problems.Add(s.OptionPos, "the field max_request_bytes of the option's message %s must be a whole number "+
+							"from 0 to %d; %s/%s sets %d", route.option.Message().FullName(), model.LargestRequestLimit,
+							found.Service, found.Method, limit)
+					}
+					// Envoy's buffer filter holds a request until it ends (Envoy 1.40.2, buffer_filter.cc lines 69 to
+					// 79), so on a method that takes a stream of requests the limit would count the whole stream, and
+					// the service would read no message until the client ends it. A methods file does not say which
+					// methods stream, so docs/limits.md says it for that file.
+					if limit > 0 && m.IsStreamingClient() {
+						problems.Add(pos, "the field max_request_bytes of the option's message %s must be 0 on %s/%s, "+
+							"which takes a stream of requests; it sets %d", route.option.Message().FullName(),
+							found.Service, found.Method, limit)
+					}
+					found.MaxRequestBytes = uint32(limit)
+				}
 				methods = append(methods, found)
 			}
 		}
@@ -335,9 +357,10 @@ func routed(sources map[string]*source, files linker.Files, s Source) ([]rpc.Met
 
 // route is the option and the fields of its message a routed method's values are read from.
 type route struct {
-	option  protoreflect.FieldDescriptor
-	action  protoreflect.FieldDescriptor
-	reports protoreflect.FieldDescriptor // nil when the message has no field reports
+	option          protoreflect.FieldDescriptor
+	action          protoreflect.FieldDescriptor
+	reports         protoreflect.FieldDescriptor // nil when the message has no field reports
+	maxRequestBytes protoreflect.FieldDescriptor // nil when the message has no field max_request_bytes
 }
 
 // valueIn returns the option's message in a method's options, or nil when the method does not carry it. protocompile
@@ -359,8 +382,9 @@ func (r route) valueIn(options proto.Message, types linker.Resolver) (protorefle
 }
 
 // option finds the option by its full name among the compiled files and what they import, and checks its form: it
-// extends google.protobuf.MethodOptions and holds one message, whose field action holds one string and whose field
-// reports, when it has one, holds a list of strings. Every other field of the message is left alone.
+// extends google.protobuf.MethodOptions and holds one message, whose field action holds one string, whose field
+// reports, when it has one, holds a list of strings, and whose field max_request_bytes, when it has one, holds one
+// uint32, as the methods file's key holds a whole number. Every other field of the message is left alone.
 func option(types linker.Resolver, name string) (route, error) {
 	found, err := types.FindExtensionByName(protoreflect.FullName(name))
 	if err != nil {
@@ -394,7 +418,11 @@ func option(types linker.Resolver, name string) (route, error) {
 	if reports != nil && (reports.Kind() != protoreflect.StringKind || !reports.IsList()) {
 		return route{}, fmt.Errorf("the field reports of the option's message %s is not a list of strings", message.FullName())
 	}
-	return route{option: extension, action: action, reports: reports}, nil
+	limit := message.Fields().ByName("max_request_bytes")
+	if limit != nil && (limit.Kind() != protoreflect.Uint32Kind || limit.IsList()) {
+		return route{}, fmt.Errorf("the field max_request_bytes of the option's message %s is not one uint32", message.FullName())
+	}
+	return route{option: extension, action: action, reports: reports, maxRequestBytes: limit}, nil
 }
 
 // kindOf names what a full name that is not an extension names, with its article.

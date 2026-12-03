@@ -4,7 +4,9 @@ package rpc
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/kitecorp/proxyfile/v2/internal/format"
@@ -18,6 +20,7 @@ import (
 type Method struct {
 	Service, Method, Action string    // Action is "" when not written
 	Reports                 []string  // nil when not written, and when written as []
+	MaxRequestBytes         uint32    // 0 when not written: the method has no request limit
 	Pos                     model.Pos // the entry's mapping
 }
 
@@ -61,10 +64,24 @@ func MethodsOf(list *tree.Node) []Method {
 			Method:  item.Get("method").Text,
 			Action:  item.GetText("action"),
 			Reports: texts(item.Get("reports")),
-			Pos:     item.Pos,
+			// The check admitted a whole number from 1 to model.LargestRequestLimit, which fits a uint32, so the
+			// error is never set; a key that was not written is 0.
+			MaxRequestBytes: requestLimit(item.Get("max_request_bytes")),
+			Pos:             item.Pos,
 		})
 	}
 	return methods
+}
+
+// requestLimit reads a method's max_request_bytes the format check accepted, 0 for a key that was not written. It is a
+// copy of number in internal/read/decode.go, narrowed to the uint32 a limit fits in, because this package cannot
+// import that one: internal/read imports rpc to read rpc.methods.
+func requestLimit(n *tree.Node) uint32 {
+	if n == nil {
+		return 0
+	}
+	limit, _ := strconv.ParseUint(n.Text, 10, 32)
+	return uint32(limit)
 }
 
 // texts is nil for a list that was not written and for an empty one, so a reader sees no difference between the two.
@@ -84,7 +101,8 @@ func texts(list *tree.Node) []string {
 // different patterns that both match a service never have the same length, so the written order never matters.
 //
 // g is a gateway read.Proxyfile returned, whose rules have made every target name a declared service with a gRPC
-// port. Resolve returns either the routes, sorted by path, or every problem it finds, sorted.
+// port. Resolve returns either the routes, sorted by path, or every problem it finds, sorted; a route written before
+// the rpc entry is checked against the routes once they are found (limitsTaken).
 func Resolve(g *model.Gateway, methods []Method) ([]Route, []model.Problem) {
 	var problems model.Problems
 	entry := g.RPCEntry()
@@ -126,7 +144,46 @@ func Resolve(g *model.Gateway, methods []Method) ([]Route, []model.Problem) {
 	}
 	// No two routes share a path, because a method listed twice is refused above.
 	slices.SortFunc(routes, func(a, b Route) int { return strings.Compare(a.Path(), b.Path()) })
+	if problems := limitsTaken(g, entry, routes); problems != nil {
+		return nil, problems
+	}
 	return routes, nil
+}
+
+// limitsTaken refuses each route written before the rpc entry that takes the path of a method with a request limit.
+// The limit is held by the method's own route alone, and a proxy tries the routes in the order written and uses the
+// first that matches (Envoy 1.40.2, route_components.proto, VirtualHost.routes), so such a route would serve every call
+// to the method with no limit. A route's other conditions, its method among them, are not read: a call can meet them.
+// Each route is named once, with the first such method by path.
+func limitsTaken(g *model.Gateway, entry *model.Route, routes []Route) []model.Problem {
+	var problems model.Problems
+	for i := range g.Routes {
+		route := &g.Routes[i]
+		if route == entry {
+			break
+		}
+		j := slices.IndexFunc(routes, func(r Route) bool { return r.MaxRequestBytes > 0 && takes(route, r.Path()) })
+		if j >= 0 {
+			problems.Add(route.Pos, "route %q is written before the rpc entry and takes the path of %s/%s, so that "+
+				"method's max_request_bytes would not apply; write the route after the rpc entry",
+				route.Name.Value, routes[j].Service, routes[j].Method.Method)
+		}
+	}
+	return problems.Sorted()
+}
+
+// takes reports whether route matches path as Envoy matches it (route_components.proto, RouteMatch): a prefix the path
+// starts with, a path equal to it, or a pattern that matches the whole path. read's rules refused a pattern that does
+// not compile.
+func takes(route *model.Route, path string) bool {
+	switch route.Match {
+	case model.Prefix:
+		return strings.HasPrefix(path, route.Value.Value)
+	case model.Path:
+		return path == route.Value.Value
+	default:
+		return regexp.MustCompile(`^(?:` + route.Value.Value + `)$`).MatchString(path)
+	}
 }
 
 // targetOf tries the targets in the written order and keeps the best that matches service, or returns nil.
@@ -164,7 +221,8 @@ func better(a, b string) bool {
 
 // Table writes the routes, in the order given, as a JSON array with one object per line, so a diff of two tables
 // shows one line for each route that changed. Resolve sorts the routes by path, so the table's order does not depend
-// on the order the methods are written in.
+// on the order the methods are written in. max_request_bytes is written, between reports and cluster, only for a
+// method with a limit, so a table whose methods set none holds the bytes it held before the key.
 //
 // Each string is written by quote.JSON, whose result equals what Jackson's writeValueAsString writes for any text
 // with no control character and no U+2028 or U+2029: Go escapes those two always and writes \u00XX in lower case,
@@ -179,17 +237,22 @@ func Table(routes []Route) []byte {
 		for j, report := range route.Reports {
 			reports[j] = quote.JSON(report)
 		}
-		lines[i] = fmt.Sprintf(`  {"service": %s, "method": %s, "action": %s, "reports": [%s], "cluster": %s}`,
+		var limit string
+		if route.MaxRequestBytes > 0 {
+			limit = fmt.Sprintf(`, "max_request_bytes": %d`, route.MaxRequestBytes)
+		}
+		lines[i] = fmt.Sprintf(`  {"service": %s, "method": %s, "action": %s, "reports": [%s]%s, "cluster": %s}`,
 			quote.JSON(route.Service), quote.JSON(route.Method.Method), quote.JSON(route.Action),
-			strings.Join(reports, ", "), quote.JSON(route.Cluster))
+			strings.Join(reports, ", "), limit, quote.JSON(route.Cluster))
 	}
 	return []byte("[\n" + strings.Join(lines, ",\n") + "\n]\n")
 }
 
 // Tree is methods as the tree a methods file of the same methods reads as: a list of maps, one per method, with
-// service and method, action only when not "", and reports only when not nil, every key and value at the method's
-// position. Methods read from .proto options are in no file of the format, and format.Refusals reads a tree, so
-// render.Read refuses through it the keys its target refuses among them.
+// service and method, action only when not "", reports only when not nil, and max_request_bytes only when not 0,
+// every key and value at the method's position. Methods read from .proto options are in no file of the format, and
+// format.Refusals reads a tree, so render.Read refuses through it the keys its target refuses among them: a target
+// that cannot carry a request limit refuses one read from a .proto option, as it refuses one in a methods file.
 func Tree(methods []Method) *tree.Node {
 	list := &tree.Node{Kind: tree.List}
 	for _, m := range methods {
@@ -209,6 +272,9 @@ func Tree(methods []Method) *tree.Node {
 				reports.Items = append(reports.Items, &tree.Node{Kind: tree.Scalar, Text: report, Pos: m.Pos})
 			}
 			add("reports", reports)
+		}
+		if m.MaxRequestBytes > 0 {
+			add("max_request_bytes", &tree.Node{Kind: tree.Scalar, Text: strconv.FormatUint(uint64(m.MaxRequestBytes), 10)})
 		}
 		list.Items = append(list.Items, item)
 	}

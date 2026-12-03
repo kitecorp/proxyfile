@@ -75,7 +75,7 @@ rpc:
   methods:
     - {service: example.shop.v1.CartService, method: GetCart, action: browse}
     - {service: example.accounts.v1.ProfileService, method: GetProfile}
-    - {service: example.shop.v1.CartService, method: AddItem, action: buy, reports: [browse]}
+    - {service: example.shop.v1.CartService, method: AddItem, action: buy, reports: [browse], max_request_bytes: 2048}
 log: {status_from: 400, sample: 1%}
 tracing:
   provider:
