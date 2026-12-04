@@ -11,6 +11,11 @@
 # is ingress (measured on Envoy 1.40.2). propagate: false keeps the name out of the answer: with Envoy's default of true
 # every response carries the route's name in x-envoy-decorator-operation (measured on Envoy 1.40.2). With X-Ray or no
 # tracing a route carries none.
+#
+# A route with max_request_bytes turns on, for itself alone, the buffer filter the listener's list writes as disabled,
+# with a BufferPerRoute that holds the limit as written (filter-buffer.yaml): a plain route's body carries no gRPC
+# prefix. It refuses no form of request beyond the 413 of a larger body. The proxy decodes no body, so the filter counts
+# a compressed body as it is sent, and the service receives it so.
 name: {{q .Name}}
 match: {
 {{- if eq .Match "prefix"}}prefix: {{q .Value}}
@@ -29,8 +34,14 @@ metadata: {filter_metadata: { {{- if .Metadata}}{{q .Namespace}}: {action: ""}{{
 decorator: {operation: {{q .}}, propagate: false}
 {{- end}}
 route: $action
-{{- if .AuthOff}}
+{{- if or .Limit .AuthOff}}
 typed_per_filter_config:
+{{- with .Limit}}
+  envoy.filters.http.buffer:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+    buffer: {max_request_bytes: {{.}}}
+{{- end}}
+{{- if .AuthOff}}
 {{- if .JWT}}
   envoy.filters.http.jwt_authn:
     "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
@@ -40,5 +51,6 @@ typed_per_filter_config:
   envoy.filters.http.ext_authz:
     "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
     disabled: true
+{{- end}}
 {{- end}}
 {{- end}}

@@ -35,6 +35,11 @@ A method goes to the mapping with its exact service name if there is one. Otherw
 the longest text, and `*` is last. The order in which the patterns are written does not matter. A method that no
 pattern matches is a problem.
 
+A plain route's `max_request_bytes` is the largest request body the route passes to its service: a larger one is
+answered `413` and no service receives it, over HTTP/1.1, and over HTTP/2 except for a body sent in one DATA frame. The
+service gets a body only once it is whole, and the route carries no WebSocket
+([A route's request limit](limits.md#a-routes-request-limit)). nginx and HAProxy refuse the key in this version.
+
 <!-- keys: routes -->
 | Key | Meaning | Rule | Class |
 |---|---|---|---|
@@ -64,6 +69,7 @@ pattern matches is a problem.
 | `routes[].rate_limit.per` | The period. | Required. A time such as 1s or 1m. At least `1s`. | core |
 | `routes[].rate_limit.burst` | Extra requests admitted above requests after a quiet spell; 0 when not written. | A whole number from 0 to 4294967295. `requests` and `burst` together at most 4294967295. | core |
 | `routes[].rate_limit.by` | client counts each client address on its own, all every client together; client when not written. | `client` or `all`. The client's address is the one `client_address` names. | core |
+| `routes[].max_request_bytes` | The largest request body, in bytes as the proxy receives it, the gateway passes to this route's service. | A whole number from 1 to 4294967295. No limit when not written. The Envoy output answers `413` to a request with a larger body before the service reads any of it, over HTTP/1.1, and over HTTP/2 except for a body sent in one DATA frame; it counts a compressed body as sent, and the route carries no WebSocket; see docs/limits.md. nginx and HAProxy refuse the key. | core |
 <!-- /keys -->
 
 ## Rate limits

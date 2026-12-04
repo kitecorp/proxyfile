@@ -622,6 +622,10 @@ var nginxTarget = Target{Name: "nginx", Title: "nginx", Keys: map[string]Support
 	"routes[].rate_limit.per":      nginxRatePer,
 	"routes[].rate_limit.burst":    {Level: Supported},
 	"routes[].rate_limit.by":       nginxRateBy,
+	// This version's nginx file writes no body limit on a route's location; refused, as a method's limit is, so a limit
+	// is never dropped without a word.
+	"routes[].max_request_bytes": {Level: Refused,
+		Note: "not written by this version's nginx generator; leave max_request_bytes out, or render it for envoy"},
 
 	"rpc":                   {Level: Supported},
 	"rpc.methods":           {Level: Supported},

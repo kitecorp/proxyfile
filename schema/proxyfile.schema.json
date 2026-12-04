@@ -651,6 +651,12 @@
                   "off"
                 ]
               },
+              "max_request_bytes": {
+                "description": "The largest request body, in bytes as the proxy receives it, the gateway passes to this route's service.",
+                "maximum": 4294967295,
+                "minimum": 1,
+                "type": "integer"
+              },
               "method": {
                 "description": "Matches only requests with this HTTP method.",
                 "pattern": "^[A-Z]+$",

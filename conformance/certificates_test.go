@@ -19,17 +19,19 @@ import (
 // paths the full example's tls keys and auth.jwt.ca name. client, otherCA and expired are the clients' certificates
 // with their keys, kept in memory because the proxy never reads them: client is signed by the clients CA, otherCA by
 // a second CA that carries the clients CA's name, so only a proxy that checks the signature refuses it, and expired by
-// the clients CA with a validity that ended, so only a proxy that checks the dates refuses it.
+// the clients CA with a validity that ended, so only a proxy that checks the dates refuses it. token is the run's
+// token, whose keys jwt/jwks.json holds (signedToken).
 type tlsFiles struct {
 	tls, jwt                 string
 	client, otherCA, expired tls.Certificate
+	token                    string
 }
 
 // certificates makes throwaway TLS files for one run under dir: a self-signed server certificate for localhost and
 // 127.0.0.1 with its key, a clients CA, and a copy of the server certificate as the CA bundle auth.jwt.ca names.
 // Folders are 0755 and files 0644 whatever the umask, because the proxy runs as an unprivileged user in its image and
 // must read the mounted files; the keys are made for this run alone and removed with dir. It also makes the three
-// client certificates, which stay in memory.
+// client certificates, which stay in memory, and the run's token with its key set (signedToken).
 func certificates(t testing.TB, dir string) tlsFiles {
 	files := tlsFiles{tls: filepath.Join(dir, "tls"), jwt: filepath.Join(dir, "jwt")}
 	for _, folder := range []string{files.tls, files.jwt} {
@@ -59,6 +61,7 @@ func certificates(t testing.TB, dir string) tlsFiles {
 	files.expired = clientCertificate(t, caCertificate, caKey, time.Now().Add(-48*time.Hour), time.Now().Add(-24*time.Hour))
 	otherCertificate, otherKey, _ := clientsCA(t)
 	files.otherCA = clientCertificate(t, otherCertificate, otherKey)
+	files.token = signedToken(t, files.jwt)
 	for path, data := range map[string][]byte{
 		filepath.Join(files.tls, "certificate.pem"): serverPEM,
 		filepath.Join(files.tls, "key.pem"):         keyPEM(t, serverKey),

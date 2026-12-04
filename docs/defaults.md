@@ -121,7 +121,10 @@ what that is.
   `rate_limit`), the token filter (with `auth.jwt`), the auth check (with `auth.ask`), the Lua status filter and the
   Connect bridge (with an rpc entry, unless `envoy.connect_bridge` is `false`), and the router. A foreign origin and a
   request over a rate limit are refused before a token is verified or the check could be called, and a token is
-  verified before the check is asked.
+  verified before the check is asked. With a method or a plain route that writes `max_request_bytes`, the buffer
+  filter is listed among them right before the first of the origin checks, the token filter and the auth check the
+  file writes, or, when it writes none, right before the Connect bridge, or the router without one
+  ([Before the filters that wait](limits.md#before-the-filters-that-wait)).
 
 ## Fixed names
 

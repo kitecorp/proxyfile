@@ -10,4 +10,5 @@ examples/full/yaml/proxyfile.yaml:43:5: "auth.jwt.claims" is refused by --target
 examples/full/yaml/proxyfile.yaml:43:14: "auth.jwt.claims.<header name>" is refused by --target nginx: nginx open source cannot verify a token (nginx Plus's auth_jwt); verify it in the service, or render it for envoy
 examples/full/yaml/proxyfile.yaml:43:30: "auth.jwt.claims.<header name>" is refused by --target nginx: nginx open source cannot verify a token (nginx Plus's auth_jwt); verify it in the service, or render it for envoy
 examples/full/yaml/proxyfile.yaml:44:1: "remove_from_clients" holding a name with a * prefix is refused by --target nginx: nginx takes each header by name; write each name in full
+examples/full/yaml/proxyfile.yaml:71:117: "routes[].max_request_bytes" is refused by --target nginx: not written by this version's nginx generator; leave max_request_bytes out, or render it for envoy
 examples/full/yaml/proxyfile.yaml:78:95: "rpc.methods[].max_request_bytes" is refused by --target nginx: not written by this version's nginx generator; leave max_request_bytes out, or render it for envoy

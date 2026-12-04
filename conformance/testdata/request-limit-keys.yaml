@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../schema/proxyfile.schema.json
+# The conformance battery's file for a method's request limit with the token filter (auth.jwt) and its keys at a URL:
+# request-limit.yaml's shop, routes and AddItem, limited to 2,048 bytes, with the Connect bridge on, and a token in the
+# authorization header verified against the keys the stub's keys server serves at https://127.0.0.1:8443/jwks.json, in
+# the proxy's own network namespace, with the battery's server certificate, which the CA bundle at
+# /etc/gateway/jwt/ca.pem is. The keys server answers 200 ms after each fetch, and each worker of the proxy fetches the
+# keys for the first request with a token it reads, so the rows show what a request within and over the limit gets while
+# the proxy waits for the keys, and once it holds them. The battery signs a token for each run with iss
+# https://login.example.com and aud api.example.com. optional lets a request with no token through, so every row that
+# sends none is answered as on request-limit.yaml. It runs the scenario of a method's request limit alone, and only
+# Envoy's entry runs it: the nginx and HAProxy generators refuse the key. It writes no tls, so the battery's clients
+# reach it in plain HTTP.
+listen: 10000
+admin: 9901
+services:
+  shop:
+    grpc: 8081
+    addresses: ["10.0.1.11", "10.0.1.12"]
+auth:
+  jwt:
+    issuer: https://login.example.com
+    audiences: [api.example.com]
+    keys: https://127.0.0.1:8443/jwks.json
+    ca: /etc/gateway/jwt/ca.pem
+    optional: true
+origins:
+  local: {hosts: [127.0.0.1, localhost]}
+routes:
+  - rpc: {to: {"example.shop.*": shop}}
+rpc:
+  methods:
+    - {service: example.shop.v1.CartService, method: AddItem, max_request_bytes: 2048}
+envoy: {connect_bridge: true}

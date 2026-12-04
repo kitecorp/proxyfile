@@ -349,6 +349,14 @@ var Proxyfile = Field{
 						Rule: "Needs an `auth` key."},
 					retries("How many times a request that never reached the service is tried again."),
 					withRule(RateLimit, "One limit for the route's copy in every environment."),
+					// The largest is a uint32's, the type Envoy reads the value as (buffer.proto, Buffer.max_request_bytes): a
+					// plain route adds no prefix to its body, where a method's limit leaves room for the gRPC prefix. 0 is
+					// refused, because a route that leaves the key out has no limit already.
+					{Name: "max_request_bytes", Doc: "The largest request body, in bytes as the proxy receives it, the gateway passes to this route's service.",
+						Kind: Int, Min: 1, Max: largestUint32,
+						Rule: "No limit when not written. The Envoy output answers `413` to a request with a larger body before the " +
+							"service reads any of it, over HTTP/1.1, and over HTTP/2 except for a body sent in one DATA frame; it counts a " +
+							"compressed body as sent, and the route carries no WebSocket; see docs/limits.md. nginx and HAProxy refuse the key."},
 				}},
 			}}},
 		{Name: "rpc", Doc: "The RPC methods the gateway routes; the routes' rpc entry maps them to services.", Kind: Map,

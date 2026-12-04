@@ -67,8 +67,14 @@ var (
 	// scenario alone.
 	unlistedFile = file{label: "unlisted-origins", proxyfile: "testdata/unlisted-origins.yaml", scenarios: []string{unlisted.name}}
 	// requestLimitFile is the battery's file with a method's request limit, which only Envoy's entry runs, as the nginx
-	// and HAProxy generators refuse the key; it runs the rows of that scenario alone.
-	requestLimitFile = file{label: "request-limit", proxyfile: "testdata/request-limit.yaml", scenarios: []string{requestLimit.name}}
+	// and HAProxy generators refuse the key; it runs the rows of that scenario alone. requestLimitKeysFile is the same
+	// limit with the token filter and its keys at a URL, and runs the same scenario alone.
+	requestLimitFile     = file{label: "request-limit", proxyfile: "testdata/request-limit.yaml", scenarios: []string{requestLimit.name}}
+	requestLimitKeysFile = file{label: "request-limit-keys", proxyfile: "testdata/request-limit-keys.yaml",
+		scenarios: []string{requestLimit.name}}
+	// routeLimitFile is the battery's file with a route's request limit, which only Envoy's entry runs, as the nginx and
+	// HAProxy generators refuse the key; it runs the rows of that scenario alone.
+	routeLimitFile = file{label: "route-limit", proxyfile: "testdata/route-limit.yaml", scenarios: []string{routeLimit.name}}
 )
 
 // haproxyLimitsFile is the battery's file for HAProxy's connection limit, which Envoy's entry and each HAProxy entry
@@ -119,6 +125,8 @@ func targets(t testing.TB) []target {
 			connectionFile,
 			unlistedFile,
 			requestLimitFile,
+			requestLimitKeysFile,
+			routeLimitFile,
 		},
 		image: image,
 		// Envoy writes its log lines to stdout every 10 s by default; every 100 ms, a row that reads them (answer.logged)

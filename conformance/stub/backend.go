@@ -199,6 +199,10 @@ type echo struct {
 	// Pad is as many bytes as the request's x-stub-pad asks for, so a scenario gets an answer of that size: HAProxy
 	// reads the first part of an answer into one buffer, and the lines it adds to an answer must fit beside it.
 	Pad string `json:"pad,omitempty"`
+	// BodyBytes is how many bytes of body a gRPC call that carries x-stub-count-body sent, its frames as read (grpc.go):
+	// the count and not the bytes, as a Connect call the bridge converts gets its answer through the same buffer limit
+	// as its request, and an echo of the bytes would be refused there.
+	BodyBytes int64 `json:"bodybytes,omitempty"`
 }
 
 func (b *backend) describe(r *http.Request, attempt int) echo {

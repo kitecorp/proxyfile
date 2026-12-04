@@ -39,7 +39,7 @@ func TestCoreKeys(t *testing.T) {
 		name      string
 		got, want any
 	}{
-		{name: "the count", got: len(full), want: 132},
+		{name: "the count", got: len(full), want: 133},
 		{name: "the first", got: first, want: "listen"},
 		{name: "the last", got: last, want: "tracing.path_in_url"},
 		{name: "a key of a Dict's value", got: slices.Contains(full, "services.<service name>.http"), want: true},
@@ -959,7 +959,7 @@ func TestHAProxyWrites(t *testing.T) {
 		"with retry-on at HAProxy's default, a gRPC call whose connection to the service failed was not sent again, and the wider retry-on that sends it also sends again a request a service may have read; leave retries out of the rpc entry, or render it for envoy": {
 			"routes[].rpc.retries"},
 		"not written by this version's HAProxy generator; leave max_request_bytes out, or render it for envoy": {
-			"rpc.methods[].max_request_bytes"},
+			"routes[].max_request_bytes", "rpc.methods[].max_request_bytes"},
 		"HAProxy has no gRPC health check: http-check send writes a text body, not the health service's gRPC message; write health.path on the service's http port": {
 			"services.<service name>.health.grpc"},
 		"HAProxy's jwt_verify takes one key file, with no key set, URL, issuer or audience check; verify the token in the service auth.ask names": {

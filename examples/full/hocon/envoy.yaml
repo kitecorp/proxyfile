@@ -212,6 +212,11 @@ static_resources:
                 token_bucket: {max_tokens: 100, tokens_per_fill: 100, fill_interval: 1s}
               - entries: [{key: bucket, value: "catalog"}, {key: remote_address}]
                 token_bucket: {max_tokens: 30, tokens_per_fill: 20, fill_interval: 1s}
+          - name: envoy.filters.http.buffer
+            disabled: true
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer
+              max_request_bytes: 2048
           - name: envoy.filters.http.jwt_authn
             typed_config:
               "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
@@ -311,11 +316,6 @@ static_resources:
                       response_handle:headers():replace(":status", status)
                     end
                   end
-          - name: envoy.filters.http.buffer
-            disabled: true
-            typed_config:
-              "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer
-              max_request_bytes: 2053
           - name: envoy.filters.http.connect_grpc_bridge
             disabled: true
             typed_config:
@@ -386,6 +386,9 @@ static_resources:
                 decorator: {operation: "accounts-webhooks", propagate: false}
                 route: {cluster: "accounts_http", host_rewrite_literal: "127.0.0.1:7070", prefix_rewrite: "/hooks/payments", timeout: 0s, idle_timeout: 90s}
                 typed_per_filter_config:
+                  envoy.filters.http.buffer:
+                    "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+                    buffer: {max_request_bytes: 2048}
                   envoy.filters.http.jwt_authn:
                     "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
                     disabled: true
@@ -458,6 +461,9 @@ static_resources:
                 decorator: {operation: "accounts-webhooks", propagate: false}
                 route: {cluster: "accounts_http", host_rewrite_literal: "127.0.0.1:7070", prefix_rewrite: "/hooks/payments", timeout: 0s, idle_timeout: 90s}
                 typed_per_filter_config:
+                  envoy.filters.http.buffer:
+                    "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+                    buffer: {max_request_bytes: 2048}
                   envoy.filters.http.jwt_authn:
                     "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
                     disabled: true
@@ -529,6 +535,9 @@ static_resources:
                 decorator: {operation: "accounts-webhooks", propagate: false}
                 route: {cluster: "accounts_http", host_rewrite_literal: "127.0.0.1:7070", prefix_rewrite: "/hooks/payments", timeout: 0s, idle_timeout: 90s}
                 typed_per_filter_config:
+                  envoy.filters.http.buffer:
+                    "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+                    buffer: {max_request_bytes: 2048}
                   envoy.filters.http.jwt_authn:
                     "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
                     disabled: true

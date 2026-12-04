@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../../schema/proxyfile.schema.json
+# The conformance battery's file for a route's request limit (routes[].max_request_bytes): examples/full's route
+# accounts-webhooks, a POST to /api/webhooks sent to accounts at /hooks/payments, limited to 2,048 bytes, as
+# examples/full limits it, but without auth: off, so the auth check, which asks accounts at /auth/check of a request with
+# an authorization header, stays on for the route. The local environment lists the origin http://shop.example.com:8080.
+# A row that sends neither an authorization header nor an Origin is answered as without them. The file writes no
+# ask_unlisted, so its CORS filter comes before the buffer filter. It runs the scenario of a route's request limit
+# alone, and only Envoy's entry runs it: the nginx and HAProxy generators refuse the key. It writes no tls, so the
+# battery's clients reach it in plain HTTP.
+listen: 10000
+admin: 9901
+services:
+  accounts: {http: 7070}
+auth:
+  ask: accounts /auth/check
+  timeout: 1500ms
+  enabled: true
+  when_unavailable: deny
+  only_with_header: authorization
+origins:
+  local:
+    hosts: [127.0.0.1, localhost]
+    origins: ["http://shop.example.com:8080"]
+routes:
+  - {name: accounts-webhooks, path: /api/webhooks, method: POST, to: accounts, rewrite: /hooks/payments, max_request_bytes: 2048}
