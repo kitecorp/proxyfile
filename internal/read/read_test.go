@@ -392,6 +392,25 @@ func TestReadProblems(t *testing.T) {
 			want: []string{`g.yaml:8:19: "ask_unlisted" must be a service and a path, such as accounts /check`}},
 		{name: "a question with no origin check", document: asking.Replaced(8, 8),
 			want: []string{`g.yaml:8:5: environment "live": question is written, but ask_unlisted is not`}},
+		// A plain route may limit the body it passes on, routes[].max_request_bytes: a whole number of bytes from 1 to
+		// 4294967295, the largest uint32, which Envoy reads the value as; a plain route adds no prefix to the body. The
+		// value is refused at its own column, in both forms.
+		{name: "a route's request limit, the smallest and the largest", document: b.Replaced(7, 7,
+			"  - {name: big, prefix: /big/, to: web, max_request_bytes: 4294967295}",
+			"  - {name: web, prefix: /, to: web, max_request_bytes: 1}")},
+		{name: "a route's request limit of 0", document: b.Replaced(7, 7, "  - {name: web, prefix: /, to: web, max_request_bytes: 0}"),
+			want: []string{`g.yaml:7:56: "max_request_bytes" must be a whole number from 1 to 4294967295`}},
+		{name: "a route's request limit past the largest uint32",
+			document: b.Replaced(7, 7, "  - {name: web, prefix: /, to: web, max_request_bytes: 4294967296}"),
+			want:     []string{`g.yaml:7:56: "max_request_bytes" must be a whole number from 1 to 4294967295`}},
+		{name: "HOCON: a route's request limit", file: "g.conf",
+			document: strings.Replace(bHOCON, "to = web }", "to = web, max_request_bytes = 2048 }", 1)},
+		{name: "HOCON: a route's request limit of 0", file: "g.conf",
+			document: strings.Replace(bHOCON, "to = web }", "to = web, max_request_bytes = 0 }", 1),
+			want:     []string{`g.conf: routes[0].max_request_bytes: "max_request_bytes" must be a whole number from 1 to 4294967295`}},
+		{name: "HOCON: a route's request limit past the largest uint32", file: "g.conf",
+			document: strings.Replace(bHOCON, "to = web }", "to = web, max_request_bytes = 4294967296 }", 1),
+			want:     []string{`g.conf: routes[0].max_request_bytes: "max_request_bytes" must be a whole number from 1 to 4294967295`}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

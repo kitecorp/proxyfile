@@ -90,7 +90,7 @@ routes:
       to:
         example.shop.*: {service: shop, name: shop}
         "*": accounts
-  - {name: accounts-webhooks, path: /api/webhooks, method: POST, to: accounts, rewrite: /hooks/payments, auth: off}
+  - {name: accounts-webhooks, path: /api/webhooks, method: POST, to: accounts, rewrite: /hooks/payments, auth: off, max_request_bytes: 2048}
   - {name: catalog, prefix: /catalog/, to: catalog, rate_limit: {requests: 20, per: 1s, burst: 10, by: client}}
   - {name: shop, prefix: /, to: shop, retries: 1}
 rpc:
@@ -271,3 +271,17 @@ too: the largest request message a method is passed ([A method's request limit](
 file that sets it nowhere renders byte for byte as 2.3.1 renders it, for each target, and so does its RPC table.
 `--target nginx` and `--target haproxy` refuse a file that sets it, naming the key where it is written, in the
 proxyfile, a methods file or a `.proto` file; leave it out, or render the file for Envoy.
+
+## After 2.4.0
+
+Render an Envoy file again after the upgrade when it sets `max_request_bytes` on a method and writes `auth.ask`,
+`auth.jwt` or an environment's `ask_unlisted`: the buffer filter, which holds the limit, is listed right before the
+first of the check of an origin no list holds, the token filter and the auth check, where 2.4.0 listed it right before
+the Connect bridge, or before the router without one, so a request over the buffer filter's value is answered before any
+of them is asked about it ([Before the filters that wait](limits.md#before-the-filters-that-wait)). Until such a file is
+rendered again, `proxyfile check` reports its 2.4.0 output as different. Every other file renders byte for byte as 2.4.0
+renders it, for each target, and so does its RPC table.
+
+2.5 adds one key, `routes[].max_request_bytes`: the largest request body a plain route passes to its service
+([A route's request limit](limits.md#a-routes-request-limit)). `--target nginx` and `--target haproxy` refuse a file
+that sets it, naming the key where it is written; leave it out, or render the file for Envoy.

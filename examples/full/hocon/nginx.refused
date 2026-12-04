@@ -10,4 +10,5 @@ examples/full/hocon/Proxyfile: auth.jwt.issuer: "auth.jwt.issuer" is refused by 
 examples/full/hocon/Proxyfile: auth.jwt.keys: "auth.jwt.keys" is refused by --target nginx: nginx open source cannot verify a token (nginx Plus's auth_jwt); verify it in the service, or render it for envoy
 examples/full/hocon/Proxyfile: auth.jwt.optional: "auth.jwt.optional" is refused by --target nginx: nginx open source cannot verify a token (nginx Plus's auth_jwt); verify it in the service, or render it for envoy
 examples/full/hocon/Proxyfile: remove_from_clients: "remove_from_clients" holding a name with a * prefix is refused by --target nginx: nginx takes each header by name; write each name in full
+examples/full/hocon/Proxyfile: routes[2].max_request_bytes: "routes[].max_request_bytes" is refused by --target nginx: not written by this version's nginx generator; leave max_request_bytes out, or render it for envoy
 examples/full/hocon/Proxyfile: rpc.methods[2].max_request_bytes: "rpc.methods[].max_request_bytes" is refused by --target nginx: not written by this version's nginx generator; leave max_request_bytes out, or render it for envoy

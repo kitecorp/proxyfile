@@ -38,36 +38,51 @@ var connectStatus string
 // The filters, in order: set_metadata, the header mutation (Vary on every answer, and each RPC route's question for the
 // check), the check of each environment that writes ask_unlisted, the RBAC refusal of a foreign browser origin, CORS,
 // the rate limit (with a rate_limit), the token filter (with auth.jwt), ext_authz (with auth.ask), the Lua filter that
-// corrects the status of the bridge's errors (with envoy.connect_bridge), the buffer filter that holds an RPC method's
-// request to its limit (with a method that writes max_request_bytes), the Connect-gRPC bridge (with
-// envoy.connect_bridge), the router. The buffer filter sits right before the bridge, where a Connect body one byte past
-// a method's limit was measured refused as a gRPC message one byte past it is (filter-buffer.yaml).
+// corrects the status of the bridge's errors (with envoy.connect_bridge), the Connect-gRPC bridge (with
+// envoy.connect_bridge), the router. The buffer filter, which holds a request to its route's limit (with a method or a
+// plain route that writes max_request_bytes), is listed among them right before the first filter the gateway writes
+// that afterBuffer marks. What that place costs, on a route with a limit: the filters after it see a request only once
+// its body is whole, so ext_authz is asked after the body arrived and a request a later filter refuses is read whole
+// first; with ask_unlisted, a request over the buffer filter's value is answered before the rate limit counts it and
+// with no CORS headers (filter-buffer.yaml).
 // An origin no list holds is put to its environment's check before RBAC, which reads the check's answer; the check is
 // written once for the environment and turned on by its virtual host, never once for each route
 // (filter-unlisted-origin.yaml). A foreign origin is refused before ext_authz could call the check; a browser's
 // preflight carries no authorization, because it sends only the names of the request's own headers (the Fetch
 // standard, "CORS-preflight fetch"), and it is answered before the token filter and ext_authz in any case. A request
 // over a limit is refused before its token is verified and before ext_authz could call the check, and a token is
-// verified before the check is asked (measured on Envoy 1.40.2); the limit also runs before the bridge, which removes
-// the connect-protocol-version header the Connect answer to it is matched on (connect_grpc_bridge/filter.cc).
+// verified before the check is asked (measured on Envoy 1.40.2).
 var httpFilters = []struct {
 	fragment string
 	// copies gives the fragment's data for each copy of the filter a gateway has, none when it has none, from the data
 	// every filter shares.
 	copies func(in generator.Input, shared data) []data
+	// afterBuffer marks a filter the buffer filter is listed before. Three filters can hold a request while they wait for
+	// an answer, each while it asks or fetches (Envoy 1.40.2): ext_authz (ext_authz.cc lines 505 and 506, and 577 to 580);
+	// the check of an origin no list holds, an ext_authz filter its matcher skips only for an origin the environment
+	// admits (match_delegate/config.cc lines 136 to 139); and the token filter, while it fetches the keys of a URL it
+	// holds none of or whose keys expired (jwt_authn/filter.cc lines 104 to 109 and 157 to 162; authenticator.cc lines 270
+	// to 300). Listed before the first of them the gateway writes, the buffer filter counts a body as it arrives, so a
+	// request over the value its route gives the buffer filter is answered before any of them is asked about it, and its
+	// service receives none of it (a Connect call the bridge converts 1 to 5 bytes over its method's limit is within that
+	// value, filter-buffer.yaml). The token filter is marked whatever its keys, so a file that moves its keys from a file
+	// to a URL moves no filter. The bridge and the router are marked too, as the buffer filter comes before both in every
+	// file: the bridge removes the connect-protocol-version header the Connect answer to a refused call is matched on
+	// (connect_grpc_bridge/filter.cc), and the router sends the request on. So a file that writes none of the three keeps
+	// the place 2.4.0 wrote: right before the bridge, or before the router without one.
+	afterBuffer bool
 }{
-	{"filter-set-metadata.yaml", once(hasAuth)},
-	{"filter-header-mutation.yaml", once(always)},
-	{"filter-unlisted-origin.yaml", unlistedChecks},
-	{"filter-rbac.yaml", once(always)},
-	{"filter-cors.yaml", once(always)},
-	{"filter-local-ratelimit.yaml", once(hasRateLimit)},
-	{"filter-jwt-authn.yaml", once(hasJWT)},
-	{"filter-ext-authz.yaml", once(hasAuth)},
-	{"filter-lua.yaml", once(hasBridge)},
-	{"filter-buffer.yaml", requestLimits},
-	{"filter-connect-bridge.yaml", once(hasBridge)},
-	{"filter-router.yaml", once(always)},
+	{fragment: "filter-set-metadata.yaml", copies: once(hasAuth)},
+	{fragment: "filter-header-mutation.yaml", copies: once(always)},
+	{fragment: "filter-unlisted-origin.yaml", copies: unlistedChecks, afterBuffer: true},
+	{fragment: "filter-rbac.yaml", copies: once(always)},
+	{fragment: "filter-cors.yaml", copies: once(always)},
+	{fragment: "filter-local-ratelimit.yaml", copies: once(hasRateLimit)},
+	{fragment: "filter-jwt-authn.yaml", copies: once(hasJWT), afterBuffer: true},
+	{fragment: "filter-ext-authz.yaml", copies: once(hasAuth), afterBuffer: true},
+	{fragment: "filter-lua.yaml", copies: once(hasBridge)},
+	{fragment: "filter-connect-bridge.yaml", copies: once(hasBridge), afterBuffer: true},
+	{fragment: "filter-router.yaml", copies: once(always), afterBuffer: true},
 }
 
 // once is the copies of a filter a gateway has at most one of, which present says it has, filled with the shared data.
@@ -97,19 +112,26 @@ func hasRateLimit(g *model.Gateway) bool { return len(generator.Buckets(g)) > 0 
 // hasBridge says whether the RPC routes take Connect calls, which the bridge and its Lua status filter serve.
 func hasBridge(g *model.Gateway) bool { return hasRPC(g) && g.Envoy.ConnectBridge }
 
-// requestLimits is the buffer filter's one copy when an RPC method writes max_request_bytes, and none otherwise, so a
-// file without the key writes no buffer filter. Its value is the smallest of the routes' (filter-buffer.yaml says why).
-func requestLimits(in generator.Input, _ data) []data {
+// requestLimits is the buffer filter's data when an RPC method or a plain route writes max_request_bytes, and nil
+// otherwise, so a file without the key writes no buffer filter. Its value is the smallest of the routes' values, a
+// method's limit and the gRPC prefix (requestLimit), or a plain route's limit as written (filter-buffer.yaml says why).
+func requestLimits(in generator.Input) data {
 	var smallest int64
-	for _, r := range in.RPC {
-		if limit := requestLimit(r); limit > 0 && (smallest == 0 || limit < smallest) {
+	take := func(limit int64) {
+		if limit > 0 && (smallest == 0 || limit < smallest) {
 			smallest = limit
 		}
+	}
+	for _, r := range in.RPC {
+		take(requestLimit(r))
+	}
+	for _, route := range in.Gateway.Routes {
+		take(route.MaxRequestBytes)
 	}
 	if smallest == 0 {
 		return nil
 	}
-	return []data{{"MaxRequestBytes": smallest}}
+	return data{"MaxRequestBytes": smallest}
 }
 
 // requestLimit is the buffer filter's max_request_bytes on the route of r, 0 when r's method has no limit: the
@@ -160,8 +182,15 @@ func Generate(in generator.Input) ([]generator.File, error) {
 	filterValues := data{"Namespace": g.Envoy.Namespace, "Check": check(g), "JWT": jwt(g), "Script": connectStatus,
 		"RateLimitNamespace": rateLimitNamespace(g.Envoy.Namespace), "Buckets": generator.Buckets(g)}
 	var filters []*yaml.Node
+	// The router is written in every file and marked, so a limit always finds its place.
+	limit := requestLimits(in)
 	for _, filter := range httpFilters {
-		for _, values := range filter.copies(in, filterValues) {
+		copies := filter.copies(in, filterValues)
+		if limit != nil && filter.afterBuffer && len(copies) > 0 {
+			filters = append(filters, b.fill("filter-buffer.yaml", limit))
+			limit = nil
+		}
+		for _, values := range copies {
 			filters = append(filters, b.fill(filter.fragment, values))
 		}
 	}
@@ -362,6 +391,8 @@ func (b *builder) routes(in generator.Input) []*yaml.Node {
 			"Check":     g.Auth != nil,
 			"RateLimit": routeLimit(g, &route),
 			"Decorator": decorator(g, route.Name.Value),
+			// A plain route's body carries no gRPC prefix, so its limit is written as the file writes it.
+			"Limit": route.MaxRequestBytes,
 		}, splice{"action", b.action(g, service, model.HTTP, route.Rewrite, route.Retries)}))
 	}
 	return routes

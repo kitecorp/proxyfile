@@ -1,20 +1,37 @@
 # yaml-language-server: $schema=../../schema/proxyfile.schema.json
-# The conformance battery's file for a method's request limit (rpc.methods[].max_request_bytes): shop's gRPC port at
-# its two addresses in the world, the package example.shop.v1 routed to it, and AddItem limited to 2,048 bytes, as
-# examples/full limits it, with the Connect bridge on. It runs the scenario of a method's request limit alone, and only
-# Envoy's entry runs it: the nginx and HAProxy generators refuse the key. It writes no tls, so the battery's clients
-# reach it in plain HTTP.
+# The conformance battery's file for a method's request limit (rpc.methods[].max_request_bytes): shop's gRPC port at its
+# two addresses in the world, the package example.shop.v1 routed to it, and AddItem limited to 2,048 bytes, as
+# examples/full limits it, with the Connect bridge on; GetCart, which writes no limit, is routed beside it. The auth
+# check asks accounts at /auth/check of a request with an authorization header, and the local environment, which admits
+# http://shop.example.com:8080 by its list, puts any other origin to the stub's origin check at /auth/origin, so the
+# rows show what a request within and over the limit gets while the proxy waits for either check: the stub's check
+# answers the token allow-after-200ms and admits https://slow.acme.example, each after 200 ms. A row that sends neither
+# an authorization header nor an Origin, as every row before the checks were added does, is answered as without them. It
+# runs the scenario of a method's request limit alone, and only Envoy's entry runs it: the nginx and HAProxy generators
+# refuse the key. It writes no tls, so the battery's clients reach it in plain HTTP.
 listen: 10000
 admin: 9901
 services:
   shop:
     grpc: 8081
     addresses: ["10.0.1.11", "10.0.1.12"]
+  accounts: {http: 7070}
+auth:
+  ask: accounts /auth/check
+  timeout: 1500ms
+  enabled: true
+  when_unavailable: deny
+  only_with_header: authorization
 origins:
-  local: {hosts: [127.0.0.1, localhost]}
+  local:
+    hosts: [127.0.0.1, localhost]
+    origins: ["http://shop.example.com:8080"]
+    ask_unlisted: accounts /auth/origin
+    question: browser-origin
 routes:
   - rpc: {to: {"example.shop.*": shop}}
 rpc:
   methods:
+    - {service: example.shop.v1.CartService, method: GetCart}
     - {service: example.shop.v1.CartService, method: AddItem, max_request_bytes: 2048}
 envoy: {connect_bridge: true}

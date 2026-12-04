@@ -17,7 +17,7 @@ import (
 // wait beside the rest of their own scenario alone: a later scenario's quiet and burst count on nothing else reaching
 // the proxy meanwhile. The rate limit runs last, so the requests the scenarios before it send to its route come first,
 // and its quiet lets that route's bucket fill again before its burst.
-var scenarios = []scenario{routing, mutualTLS, cors, unlisted, auth, toldScheme, timeout, retry, gRPC, requestLimit, paths, asWritten, offRoute, clientKeys, hash, tracing, tracingRetried, rateLimit, cost, backendLimits, traffic}
+var scenarios = []scenario{routing, mutualTLS, cors, unlisted, auth, toldScheme, timeout, retry, gRPC, requestLimit, routeLimit, paths, asWritten, offRoute, clientKeys, hash, tracing, tracingRetried, rateLimit, cost, backendLimits, traffic}
 
 // get is a GET over HTTP/1.1 to localhost, a host of the example's local environment.
 func get(path string) request {
@@ -2448,6 +2448,33 @@ var gRPC = scenario{name: "gRPC",
 // 5-byte prefix, so up to the limit and 5 bytes of it reach the service and one byte more is refused. Each refused row
 // wants an answer no stub wrote; the battery reads no list of the calls a stub received, so no row shows that the stub
 // never received one. Only Envoy's entry runs the scenario, as the nginx and HAProxy generators refuse the key.
+//
+// The rows after those send a request a filter of the proxy holds while it waits for an answer before it passes the
+// request on: the auth check, on request-limit.yaml and examples/full, asked of a request with an authorization header;
+// the check of an origin no list holds, on request-limit.yaml; and the token filter while it fetches its keys, on
+// conformance/testdata/request-limit-keys.yaml, the same limit with auth.jwt and its keys at a URL. Each of the stub's
+// answers comes 200 ms after it is asked (stub/check.go, stub/keys.go), well under the time the proxy waits for it. A
+// request within the limit is served whole, and a gRPC frame one byte over and one of 64 KiB are answered grpc-status 2
+// before the check or the token filter is asked, and reach no service. While one of the three filters holds a Connect
+// call the bridge converts, the call is counted without the 5-byte prefix, as a call the bridge leaves as it is: the
+// rows named for the documented bound show, for each filter, that a body of the limit and 5 bytes reaches the service
+// whole and one of the limit and 6 bytes is answered 413 and reaches no service. The origin check's count of its
+// questions (answer.asked) shows that an origin it admits is not put to it when the call is past that bound, and a
+// preflight from the origin request-limit.yaml lists, which carries no body, is answered with the origin allowed both
+// on the limited method and on GetCart, which writes no limit, and is never put to the check. In request-limit.yaml the
+// buffer filter comes before the CORS filter, so a 413 to the listed origin carries no access-control-allow-origin; the
+// scenario of a route's request limit shows the other order.
+//
+// The token filter holds a call only while it fetches its keys, and Envoy 1.40.2's token filter keeps the keys it
+// fetched for each worker thread, so the rows on request-limit-keys.yaml rely on their order on the proxy the battery
+// starts for the file. The first row with a token is over the limit and is refused before the token filter reads it, so
+// the next row, the call of the limit and 5 bytes, is the first call the token filter reads, on whichever worker takes
+// it, and that worker holds it while it fetches the keys. A later call may reach a worker that holds the keys or one
+// that does not, so the row for a call after the keys are held sends its two calls on one connection, which one worker
+// reads: the first, within the limit, is verified with the keys, and the second, one byte over, is counted with the
+// prefix and answered 413. On examples/full, whose token filter reads its token from x-access-token with keys at a host
+// the battery's world does not serve, the token in authorization is read by no filter but the auth check, which denies
+// it.
 var requestLimit = scenario{name: "a method's request limit",
 	exchanges: []exchange{
 		{name: "a Connect call whose body is the limit is served", keys: requestLimitKeys, send: connectCall(2048, nil),
@@ -2456,7 +2483,7 @@ var requestLimit = scenario{name: "a method's request limit",
 			send: connectCall(2049, nil),
 			want: answer{status: 413, headers: map[string]string{"content-type": "text/plain"}, ownBody: "Payload Too Large"}},
 		{name: "a gRPC call over HTTP/1.1 whose message is one byte over the limit is answered grpc-status 2", keys: requestLimitKeys,
-			send: grpcOverHTTP1(2049),
+			send: grpcOverHTTP1(2049, nil),
 			want: answer{status: 200, grpcStatus: "2", headers: map[string]string{"grpc-message": "Payload Too Large"}}},
 		{name: "a Connect call with content-encoding gzip is answered 415", keys: requestLimitKeys,
 			send: connectCall(16, map[string]string{"content-encoding": "gzip"}), want: answer{status: 415}},
@@ -2494,11 +2521,203 @@ var requestLimit = scenario{name: "a method's request limit",
 			send: request{proto: "grpc", method: "POST", host: "localhost", path: limitedPath, headers: map[string]string{"grpc-encoding": "identity"}},
 			want: answer{status: 200, grpcStatus: "0", service: "shop", path: limitedPath}},
 		{name: "a Connect body without connect-protocol-version of the limit and 5 bytes is served whole", keys: requestLimitKeys,
-			send: unframedCall(2053), want: answer{status: 200, service: "shop", path: limitedPath, body: strings.Repeat("x", 2053)}},
+			send: unframedCall(2053, nil), want: answer{status: 200, service: "shop", path: limitedPath, body: strings.Repeat("x", 2053)}},
 		{name: "a Connect body without connect-protocol-version of the limit and 6 bytes is answered 413 in plain text", keys: requestLimitKeys,
-			send: unframedCall(2054),
+			send: unframedCall(2054, nil),
 			want: answer{status: 413, headers: map[string]string{"content-type": "text/plain"}, ownBody: "Payload Too Large"}},
+		{name: "a gRPC call over HTTP/1.1 one byte over the limit, whose check answers after 200 ms, is answered grpc-status 2 and reaches no service",
+			keys: checkedLimitKeys, send: grpcOverHTTP1(2049, slowCheck), want: overLimitGRPC},
+		{name: "a gRPC call over HTTP/1.1 with a message of 64 KiB, whose check answers after 200 ms, is answered grpc-status 2 and reaches no service",
+			keys: checkedLimitKeys, send: grpcOverHTTP1(64<<10, slowCheck), want: overLimitGRPC},
+		{name: "the documented bound while the auth check holds a call: a Connect call the bridge converts whose body is the limit and 5 bytes is served",
+			keys: checkedLimitKeys, send: connectCall(2053, joined(slowCheck, countBody)), want: convertedServed},
+		{name: "the documented bound while the auth check holds a call: a Connect call the bridge converts whose body is the limit and 6 bytes is answered 413 in plain text and reaches no service",
+			keys: checkedLimitKeys, send: connectCall(2054, slowCheck), want: overLimitConnect},
+		{name: "a Connect body without connect-protocol-version of the limit, whose check answers after 200 ms, is served whole",
+			keys: checkedLimitKeys, send: unframedCall(2048, slowCheck),
+			want: answer{status: 200, service: "shop", path: limitedPath, body: strings.Repeat("x", 2048)}},
+		{name: "a gRPC call over HTTP/1.1 one byte over the limit, from an origin the origin check admits after 200 ms, is answered grpc-status 2, reaches no service and is not put to the check",
+			keys: slowOriginKeys, send: grpcOverHTTP1(2049, fromSlowOrigin),
+			want: answer{status: 200, grpcStatus: "2", headers: map[string]string{"grpc-message": "Payload Too Large"}, asked: new(0)}},
+		{name: "a Connect body without connect-protocol-version of the limit, from an origin the origin check admits after 200 ms, is served whole",
+			keys: slowOriginKeys, send: unframedCall(2048, fromSlowOrigin),
+			want: answer{status: 200, service: "shop", path: limitedPath, body: strings.Repeat("x", 2048), asked: new(1)}},
+		{name: "the documented bound while the origin check holds a call: a Connect call the bridge converts whose body is the limit and 5 bytes is served",
+			keys: slowOriginKeys, send: connectCall(2053, joined(fromSlowOrigin, countBody)), want: withAsked(convertedServed, 1)},
+		{name: "the documented bound while the origin check holds a call: a Connect call the bridge converts whose body is the limit and 6 bytes is answered 413 in plain text, reaches no service and is not put to the check",
+			keys: slowOriginKeys, send: connectCall(2054, fromSlowOrigin), want: withAsked(overLimitConnect, 0)},
+		{name: "a preflight of a call to the limited method from a listed origin is answered 200 with the origin allowed",
+			keys: listedOriginLimitKeys, send: limitPreflight(limitedPath),
+			want: answer{status: 200, headers: map[string]string{"access-control-allow-origin": limitListedOrigin}, asked: new(0)}},
+		{name: "a preflight of a call to a method without a limit from a listed origin is answered 200 with the origin allowed",
+			keys: listedOriginLimitKeys, send: limitPreflight("/example.shop.v1.CartService/GetCart"),
+			want: answer{status: 200, headers: map[string]string{"access-control-allow-origin": limitListedOrigin}, asked: new(0)}},
+		{name: "a Connect call 6 bytes over the limit from a listed origin is answered 413 without access-control-allow-origin, as the buffer filter comes before the CORS filter in a file with ask_unlisted",
+			keys: listedOriginLimitKeys, send: connectCall(2054, fromListedOrigin),
+			want: answer{status: 413, headers: map[string]string{"content-type": "text/plain", "access-control-allow-origin": ""},
+				ownBody: "Payload Too Large", asked: new(0)}},
+		{name: "a gRPC call over HTTP/1.1 one byte over the limit, with a token, before the token filter has fetched its keys, is answered grpc-status 2 and reaches no service",
+			keys: tokenLimitKeys, send: grpcOverHTTP1(2049, bearerToken), want: overLimitGRPC},
+		{name: "the documented bound while the token filter fetches its keys: a Connect call the bridge converts whose body is the limit and 5 bytes, the first call the token filter reads, is served",
+			keys: tokenLimitKeys, send: connectCall(2053, joined(bearerToken, countBody)), want: convertedServed,
+			on: map[string]literal{"full": {want: answer{status: 401, ownBody: "denied by the check"}}}},
+		{name: "the documented bound while the token filter fetches its keys: a Connect call the bridge converts whose body is the limit and 6 bytes is answered 413 in plain text and reaches no service",
+			keys: tokenLimitKeys, send: connectCall(2054, bearerToken), want: overLimitConnect},
+		{name: "a Connect body without connect-protocol-version of the limit, with a token the fetched keys verify, is served whole",
+			keys: tokenLimitKeys, send: unframedCall(2048, bearerToken),
+			want: answer{status: 200, service: "shop", path: limitedPath, body: strings.Repeat("x", 2048)},
+			on:   map[string]literal{"full": {want: answer{status: 401, ownBody: "denied by the check"}}}},
+		{name: "once the token filter holds its keys, a Connect call the bridge converts whose body is one byte over the limit, sent on the connection of a call the keys verified, is answered 413 in plain text",
+			keys: tokenLimitKeys, send: convertedTwice(2048, 2049, bearerToken), want: withFirst(overLimitConnect, 200),
+			on: map[string]literal{"full": {want: answer{status: 401, first: 401, ownBody: "denied by the check"}}}},
 	}}
+
+// overLimitGRPC is the answer to a gRPC call over HTTP/1.1 whose message is over its method's limit, as the proxy writes
+// it and no stub, and overLimitConnect the answer to a Connect call whose body is.
+var (
+	overLimitGRPC    = answer{status: 200, grpcStatus: "2", headers: map[string]string{"grpc-message": "Payload Too Large"}}
+	overLimitConnect = answer{status: 413, headers: map[string]string{"content-type": "text/plain"}, ownBody: "Payload Too Large"}
+	// convertedServed is the answer to a Connect call the bridge converts, of the limit and 5 bytes, sent with
+	// countBody: shop receives it whole, the 5-byte prefix the bridge writes and the 2,053 bytes of the body.
+	convertedServed = answer{status: 200, service: "shop", port: "8081", proto: "HTTP/2.0", path: limitedPath, bodyBytes: 2058}
+)
+
+// countBody is the header that asks shop's gRPC stub to count the bytes of body it read in its echo (stub/grpc.go).
+var countBody = map[string]string{"x-stub-count-body": "1"}
+
+// joined is the headers of each of parts in one map, a later part's value of a name in place of an earlier one's.
+func joined(parts ...map[string]string) map[string]string {
+	headers := map[string]string{}
+	for _, part := range parts {
+		maps.Copy(headers, part)
+	}
+	return headers
+}
+
+// withAsked is a with the origin check's count of questions asked set to n.
+func withAsked(a answer, n int) answer {
+	a.asked = &n
+	return a
+}
+
+// withFirst is a with the status of the first of two requests on one connection set to status (request.then).
+func withFirst(a answer, status int) answer {
+	a.first = status
+	return a
+}
+
+// convertedTwice is two Connect unary calls to limitedPath the bridge converts, written by hand on one HTTP/1.1
+// connection, so one worker of the proxy reads both: the first with a body of first bytes, the second, written right
+// after it (request.then), with a body of second bytes, each framed by its length and with the headers in more.
+func convertedTwice(first, second int, more map[string]string) request {
+	headers := map[string]string{"content-type": "application/proto", "connect-protocol-version": "1"}
+	maps.Copy(headers, more)
+	var then strings.Builder
+	then.WriteString("POST " + limitedPath + " HTTP/1.1\r\nHost: localhost\r\n")
+	for _, name := range slices.Sorted(maps.Keys(headers)) {
+		then.WriteString(name + ": " + headers[name] + "\r\n")
+	}
+	fmt.Fprintf(&then, "content-length: %d\r\n\r\n%s", second, strings.Repeat("x", second))
+	headers["content-length"] = strconv.Itoa(first)
+	return request{proto: "http/1.1", method: "POST", host: "localhost", path: limitedPath, headers: headers, raw: true,
+		unframed: true, body: strings.Repeat("x", first), then: then.String()}
+}
+
+// The keys the rows of a method's request limit with a filter that waits depend on: the limit and the auth check;
+// the limit and the check of an origin no list holds; the limit, that check, which a preflight from a listed origin is
+// never put to, and the list; and the limit and the token filter's keys at a URL.
+var (
+	checkedLimitKeys      = slices.Concat(requestLimitKeys, []string{"auth.ask"})
+	slowOriginKeys        = slices.Concat(requestLimitKeys, unlistedKeys)
+	listedOriginLimitKeys = slices.Concat(requestLimitKeys, unlistedKeys, []string{"origins.<environment name>.origins"})
+	tokenLimitKeys        = slices.Concat(requestLimitKeys, []string{"auth.jwt.keys"})
+)
+
+// slowCheck is the header that has the stub's auth check answer 200 after 200 ms, fromSlowOrigin the Origin the stub's
+// origin check admits after 200 ms (stub/check.go), and bearerToken the authorization header that carries the run's
+// token (withToken).
+var (
+	slowCheck      = map[string]string{"authorization": "Bearer allow-after-200ms"}
+	fromSlowOrigin = map[string]string{"origin": "https://slow.acme.example"}
+	bearerToken    = map[string]string{"authorization": "Bearer " + withToken}
+)
+
+// fromListedOrigin is the Origin header of limitListedOrigin.
+var fromListedOrigin = map[string]string{"origin": limitListedOrigin}
+
+// limitListedOrigin is the origin the local environments of request-limit.yaml and route-limit.yaml list.
+// examples/full's local environment does not list it, and its pattern http://*.example.com:* covers it.
+const limitListedOrigin = "http://shop.example.com:8080"
+
+// limitPreflight is a browser's preflight of a POST to path on localhost from limitListedOrigin.
+func limitPreflight(path string) request {
+	return request{proto: "http/1.1", method: "OPTIONS", host: "localhost", path: path,
+		headers: map[string]string{"origin": limitListedOrigin, "access-control-request-method": "POST"}}
+}
+
+// routeLimit: a route's request limit, routes[].max_request_bytes, on conformance/testdata/route-limit.yaml and on
+// examples/full, each of which limits its route accounts-webhooks, a POST to /api/webhooks that accounts receives at
+// /hooks/payments, to 2,048 bytes. The limit counts the body as the proxy receives it: a body of exactly the limit
+// reaches the service whole, and one byte more, framed by its length or chunked, is answered 413 in plain text with the
+// body Payload Too Large and reaches no service; a body sent with content-encoding: gzip is counted as sent and reaches
+// the service as sent, with its header, as the proxy decodes no body and refuses no form of one on a plain route. The
+// first rows were written before the Envoy output wrote the key, so their literals are the answers Envoy 1.40.2 gave a
+// method's route, whose 413 the same buffer filter and the same local reply write (a method's request limit), and a
+// plain route's echo of a body. Only Envoy's entry runs the scenario, as the nginx and HAProxy generators refuse the
+// key.
+//
+// route-limit.yaml asks the auth check of a request with an authorization header and writes no auth: off on its route,
+// so the rows that carry a token show that the limit leaves the route's check on: a body within the limit the check
+// denies is answered 403, one it allows is served whole, and a body over the limit with a token the check denies is
+// answered 413, not 403, as the buffer filter comes before the check. On examples/full, whose accounts-webhooks writes
+// auth: off, the check is not asked, and the denied token is served. Neither file writes ask_unlisted, so the CORS
+// filter comes before the buffer filter, and a 413 to an origin the file admits carries access-control-allow-origin:
+// route-limit.yaml lists http://shop.example.com:8080, and examples/full's local environment admits it by its pattern
+// http://*.example.com:*.
+var routeLimit = scenario{name: "a route's request limit",
+	exchanges: []exchange{
+		{name: "a body of exactly the limit reaches the service whole", keys: routeLimitKeys, send: toWebhooks(2048, nil),
+			want: answer{status: 200, service: "accounts", path: "/hooks/payments", body: strings.Repeat("x", 2048)}},
+		{name: "a body one byte over the limit is answered 413 in plain text and reaches no service", keys: routeLimitKeys,
+			send: toWebhooks(2049, nil), want: overLimitConnect},
+		{name: "a chunked body one byte over the limit is answered 413 in plain text and reaches no service", keys: routeLimitKeys,
+			send: request{proto: "http/1.1", method: "POST", host: "localhost", path: "/api/webhooks", raw: true, body: strings.Repeat("x", 2049)},
+			want: overLimitConnect},
+		{name: "a body sent with content-encoding gzip, of the limit as sent, reaches the service as sent", keys: routeLimitKeys,
+			send: toWebhooks(2048, map[string]string{"content-encoding": "gzip"}),
+			want: answer{status: 200, service: "accounts", path: "/hooks/payments", body: strings.Repeat("x", 2048),
+				received: map[string]string{"content-encoding": "gzip"}}},
+		{name: "a body within the limit that the route's auth check denies is answered 403: the limit leaves the check on",
+			keys: checkedRouteLimitKeys, send: toWebhooks(2048, map[string]string{"authorization": "Bearer deny-403"}),
+			want: answer{status: 403, service: ""},
+			on:   map[string]literal{"full": {want: answer{status: 200, service: "accounts", path: "/hooks/payments"}}}},
+		{name: "a body of exactly the limit that the route's auth check allows reaches the service whole", keys: checkedRouteLimitKeys,
+			send: toWebhooks(2048, map[string]string{"authorization": "Bearer allow"}),
+			want: answer{status: 200, service: "accounts", path: "/hooks/payments", body: strings.Repeat("x", 2048)}},
+		{name: "a body one byte over the limit, with a token the route's auth check denies, is answered 413, not the check's 403, and reaches no service",
+			keys: checkedRouteLimitKeys, send: toWebhooks(2049, map[string]string{"authorization": "Bearer deny-403"}),
+			want: overLimitConnect},
+		{name: "a body one byte over the limit from a listed origin is answered 413 with the origin allowed, as the CORS filter comes before the buffer filter in a file without ask_unlisted",
+			keys: listedOriginRouteLimitKeys, send: toWebhooks(2049, fromListedOrigin),
+			want: answer{status: 413, headers: map[string]string{"content-type": "text/plain", "access-control-allow-origin": limitListedOrigin},
+				ownBody: "Payload Too Large"}},
+	}}
+
+// routeLimitKeys are what the rows of a route's request limit depend on: the limit the route writes;
+// checkedRouteLimitKeys the limit and the auth check, which the route leaves on; and listedOriginRouteLimitKeys the
+// limit and the list of origins that holds the origin a row sends.
+var (
+	routeLimitKeys             = []string{"routes[].max_request_bytes"}
+	checkedRouteLimitKeys      = slices.Concat(routeLimitKeys, []string{"auth.ask"})
+	listedOriginRouteLimitKeys = slices.Concat(routeLimitKeys, []string{"origins.<environment name>.origins"})
+)
+
+// toWebhooks is a POST to /api/webhooks on localhost over HTTP/1.1, a body of size bytes framed by its length, with the
+// headers in more.
+func toWebhooks(size int, more map[string]string) request {
+	return request{proto: "http/1.1", method: "POST", host: "localhost", path: "/api/webhooks", headers: maps.Clone(more),
+		body: strings.Repeat("x", size)}
+}
 
 // twice is a header written on two lines of a raw HTTP/1.1 request, first then second: the value of the first line,
 // then the second line whole, as sendRaw writes a value after its name.
@@ -2533,11 +2752,14 @@ func connectRaw(more map[string]string) request {
 		body: strings.Repeat("x", 16)}
 }
 
-// unframedCall is a Connect unary call to limitedPath over HTTP/1.1 without Connect-Protocol-Version: the bridge then
-// leaves it as it is, so its body of size bytes, framed by its length, goes to the service with no gRPC prefix.
-func unframedCall(size int) request {
-	return request{proto: "http/1.1", method: "POST", host: "localhost", path: limitedPath,
-		headers: map[string]string{"content-type": "application/proto"}, body: strings.Repeat("x", size)}
+// unframedCall is a Connect unary call to limitedPath over HTTP/1.1 without Connect-Protocol-Version, with the headers
+// in more: the bridge then leaves it as it is, so its body of size bytes, framed by its length, goes to the service with
+// no gRPC prefix, and the stub's echo carries it whole.
+func unframedCall(size int, more map[string]string) request {
+	headers := map[string]string{"content-type": "application/proto"}
+	maps.Copy(headers, more)
+	return request{proto: "http/1.1", method: "POST", host: "localhost", path: limitedPath, headers: headers,
+		body: strings.Repeat("x", size)}
 }
 
 // requestLimitKeys are what the rows of a method's request limit depend on: the limit the method writes.
@@ -2558,10 +2780,12 @@ func connectCall(size int, more map[string]string) request {
 }
 
 // grpcOverHTTP1 is a unary gRPC call to limitedPath over HTTP/1.1: one uncompressed message of size bytes behind the
-// 5-byte prefix, framed by its length.
-func grpcOverHTTP1(size int) request {
-	return request{proto: "http/1.1", method: "POST", host: "localhost", path: limitedPath,
-		headers: map[string]string{"content-type": "application/grpc", "te": "trailers"}, body: framed(0, strings.Repeat("x", size))}
+// 5-byte prefix, framed by its length, with the headers in more.
+func grpcOverHTTP1(size int, more map[string]string) request {
+	headers := map[string]string{"content-type": "application/grpc", "te": "trailers"}
+	maps.Copy(headers, more)
+	return request{proto: "http/1.1", method: "POST", host: "localhost", path: limitedPath, headers: headers,
+		body: framed(0, strings.Repeat("x", size))}
 }
 
 // framed is one message behind the 5-byte prefix a gRPC frame and an envelope of the Connect streaming form share: a

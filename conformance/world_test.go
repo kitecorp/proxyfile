@@ -35,7 +35,7 @@ const (
 // proxy while accounts still shares its network namespace succeeds, and accounts runs on until it is removed too.
 var containers = []string{accounts, proxy, "proxyfile-conformance-shop-1", "proxyfile-conformance-shop-2",
 	"proxyfile-conformance-catalog", "proxyfile-conformance-check-1", "proxyfile-conformance-check-2",
-	"proxyfile-conformance-resolver", hold, hold2, collector}
+	"proxyfile-conformance-resolver", hold, hold2, collector, keysServer}
 
 // hold and hold2 are the backends that take no connection (stub hold), at holdAddress:8095 and hold2Address:8095, the
 // addresses nginx-plain's hold service and its held service name: a client's connect to either waits until the
@@ -44,6 +44,12 @@ const (
 	hold, holdAddress   = "proxyfile-conformance-hold", "10.0.2.30"
 	hold2, hold2Address = "proxyfile-conformance-hold-2", "10.0.2.31"
 )
+
+// keysServer is the stub's keys server (stub keys), in the proxy's own network namespace as accounts is, at keysURL,
+// which conformance/testdata/request-limit-keys.yaml fetches its keys from. The world starts it for a file that names
+// keysURL, after the proxy, whose namespace it joins: the proxy fetches the keys only for a request that carries a
+// token, never at its start.
+const keysServer = "proxyfile-conformance-keys"
 
 // collector is the stub's collector (stub collector) at collectorAddress, the address nginx-tracing.yaml and
 // examples/full send their spans to, on port 4317, and the address the world's resolver gives collectorName, the name
@@ -131,11 +137,12 @@ func claimWorld(t *testing.T) {
 // send to them and the start of each waits for its queue to fill; and, for a file whose entry asks (collects), the
 // stub's collector at collectorAddress, which examples/full and nginx-tracing.yaml send their spans to, started before
 // the proxy so its first spans have somewhere to go; for every other file that address is left unreachable, and no
-// request waits for it. 10.0.0.0/22 is the smallest block holding every one of them. The ports 10000 and 9901 and the
+// request waits for it; and, for a file that names keysURL (keyed), the stub's keys server, started after the proxy.
+// 10.0.0.0/22 is the smallest block holding every one of them. The ports 10000 and 9901 and the
 // folders /config, /etc/gateway/tls and /etc/gateway/jwt are the examples' listen, admin and tls keys and
 // examples/full's auth.jwt.ca, the same for every target, and the proxy runs with proxyEnvironment. plain says the
 // rendered file's listener speaks plain HTTP, so the clients do too.
-func startWorld(t *testing.T, tg target, config string, plain, held, collects bool) *world {
+func startWorld(t *testing.T, tg target, config string, plain, held, collects, keyed bool) *world {
 	buildStub(t, filepath.Join(runFolder, "stub"))
 	files := certificates(t, runFolder)
 	if _, err := docker("network", "create", "--subnet", "10.0.0.0/22", network); err != nil {
@@ -169,8 +176,8 @@ func startWorld(t *testing.T, tg target, config string, plain, held, collects bo
 			mustDocker(t, "run", "-d", "--name", name, "--network", network, "--ip", ip, "--sysctl", "net.core.somaxconn=1",
 				image, "hold", "-port", "8095")
 		}
-		waitHeld(t, hold)
-		waitHeld(t, hold2)
+		waitLogged(t, hold, "stub holds")
+		waitLogged(t, hold2, "stub holds")
 	}
 	if collects {
 		mustDocker(t, "run", "-d", "--name", collector, "--network", network, "--ip", collectorAddress, image, "collector")
@@ -186,6 +193,12 @@ func startWorld(t *testing.T, tg target, config string, plain, held, collects bo
 	mustDocker(t, append(append(run, tg.image), tg.args...)...)
 	mustDocker(t, "run", "-d", "--name", accounts, "--network", "container:"+proxy,
 		"-v", state, image, "serve", "-service", "accounts", "-instance", "accounts", "-ports", "7070")
+	if keyed {
+		mustDocker(t, "run", "-d", "--name", keysServer, "--network", "container:"+proxy, "-v", files.tls+":/etc/gateway/tls:ro",
+			"-v", files.jwt+":/etc/gateway/jwt:ro", image, "keys", "-listen", ":"+keysPort,
+			"-certificate", "/etc/gateway/tls/certificate.pem", "-key", "/etc/gateway/tls/key.pem", "-set", "/etc/gateway/jwt/jwks.json")
+		waitLogged(t, keysServer, "stub keys on")
+	}
 	waitReady(t, tg.ready)
 	listener := strings.TrimSpace(mustDocker(t, "port", proxy, "10000/tcp"))
 	w := &world{listener: listener, ports: ports, files: files, mark: tg.mark, plain: plain, collector: collects}
@@ -243,17 +256,18 @@ func waitPorts(t testing.TB, container, ports string, open bool) {
 	}
 }
 
-// waitHeld waits until the hold backend name says its queue is full, every 100 ms for 10 s at most: until then a
-// connection to it is taken, and a row that wants none would read the proxy's answer to a connection that never answers.
-func waitHeld(t testing.TB, name string) {
+// waitLogged waits until the container name logs text, every 100 ms for 10 s at most: a hold backend says so once its
+// queue is full, until when a connection to it is taken, and a row that wants none would read the proxy's answer to a
+// connection that never answers; the keys server once its port is open, until when the proxy's fetch of the keys fails.
+func waitLogged(t testing.TB, name, text string) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		logs, err := docker("logs", name)
-		if err == nil && strings.Contains(logs, "stub holds") {
+		if err == nil && strings.Contains(logs, text) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s did not fill its queue within 10s; its log:\n%s", name, logs)
+			t.Fatalf("%s did not log %q within 10s; its log:\n%s", name, text, logs)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

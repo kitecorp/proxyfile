@@ -133,7 +133,8 @@ func runFile(t *testing.T, tg target, f file, config string, lock func(*testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := startWorld(t, tg, mounted, !slices.Contains(written, "tls"), bytes.Contains(source, []byte(holdAddress)), f.collector)
+	w := startWorld(t, tg, mounted, !slices.Contains(written, "tls"), bytes.Contains(source, []byte(holdAddress)), f.collector,
+		bytes.Contains(source, []byte(keysURL)))
 	keys := fileKeys{label: f.label, keys: written, scenarios: f.scenarios, mainRows: tg.mainRows}
 	limited := slices.Contains(written, "routes[].rate_limit")
 	// In order and never in parallel, but for the rows that overlap: a scenario's quiet and burst count on nothing else

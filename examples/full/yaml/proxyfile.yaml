@@ -68,7 +68,7 @@ routes:
       to:
         example.shop.*: {service: shop, name: shop}
         "*": accounts
-  - {name: accounts-webhooks, path: /api/webhooks, method: POST, to: accounts, rewrite: /hooks/payments, auth: off}
+  - {name: accounts-webhooks, path: /api/webhooks, method: POST, to: accounts, rewrite: /hooks/payments, auth: off, max_request_bytes: 2048}
   - {name: catalog, prefix: /catalog/, to: catalog, rate_limit: {requests: 20, per: 1s, burst: 10, by: client}}
   - {name: shop, prefix: /, to: shop, retries: 1}
 rpc:

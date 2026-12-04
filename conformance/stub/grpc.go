@@ -12,8 +12,9 @@ import (
 // grpc-status trailer.
 func (b *backend) grpc(w http.ResponseWriter, r *http.Request) {
 	// The answer depends only on the path and the headers, but the call is read to its end before the answer
-	// begins, as a gRPC server reads it.
-	io.Copy(io.Discard, r.Body)
+	// begins, as a gRPC server reads it. A call that carries x-stub-count-body gets the number of bytes it sent in
+	// the echo (echo.BodyBytes), so a row shows that a call the Connect bridge converted reached the service whole.
+	sent, _ := io.Copy(io.Discard, r.Body)
 	attempt, ok := b.firstTry(w, r)
 	if !ok {
 		return
@@ -22,7 +23,11 @@ func (b *backend) grpc(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/grpc.health.v1.Health/Check" {
 		message = []byte{0x08, 0x01} // HealthCheckResponse: field 1, status, is 1, SERVING.
 	} else {
-		body, _ := json.Marshal(b.describe(r, attempt))
+		e := b.describe(r, attempt)
+		if r.Header.Get("x-stub-count-body") != "" {
+			e.BodyBytes = sent
+		}
+		body, _ := json.Marshal(e)
 		// Field 1 as a string: the tag 0x0a, the length as a varint, then the echo's JSON.
 		message = append([]byte{0x0a}, binary.AppendUvarint(nil, uint64(len(body)))...)
 		message = append(message, body...)

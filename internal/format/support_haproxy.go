@@ -366,6 +366,10 @@ var haproxyTarget = Target{Name: "haproxy", Title: "HAProxy", Keys: map[string]S
 	"routes[].rate_limit.per":      haproxyRatePer,
 	"routes[].rate_limit.burst":    haproxyRateBurst,
 	"routes[].rate_limit.by":       haproxyRateBy,
+	// This version's HAProxy file writes no body limit on a route's path; refused, as a method's limit is, so a limit is
+	// never dropped without a word.
+	"routes[].max_request_bytes": {Level: Refused,
+		Note: "not written by this version's HAProxy generator; leave max_request_bytes out, or render it for envoy"},
 
 	"rpc":                   {Level: Supported},
 	"rpc.methods":           {Level: Supported},

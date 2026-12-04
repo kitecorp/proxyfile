@@ -102,6 +102,12 @@ func (b *backend) check(w http.ResponseWriter, r *http.Request) {
 	case "hang":
 		time.Sleep(b.hang)
 		w.WriteHeader(http.StatusOK)
+	case "allow-after-200ms":
+		// An allowing answer that takes 200 ms, a fixed sleep well under the 1500 ms auth.timeout of request-limit.yaml
+		// and examples/full, so the proxy waits for it and lets the request through: the rows of a method's request
+		// limit show what a request within and over the limit gets while the proxy waits for a check.
+		time.Sleep(200 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
 	default:
 		w.WriteHeader(http.StatusUnauthorized)
 		io.WriteString(w, "denied by the check")
@@ -123,8 +129,17 @@ func (b *backend) check(w http.ResponseWriter, r *http.Request) {
 // Two origins stand for a check that fails, which must admit no origin either: https://down.example gets 503, and
 // https://late.example gets 200 only after hang, past the 1 s the gateway waits for this check. Each answer carries
 // x-origin-check too, so a row also fails when the proxy passes on a header of the failed check's.
+//
+// https://slow.acme.example is admitted as those three are, asked browser-origin with no authorization header, but
+// after 200 ms, a fixed sleep well under that 1 s, so the proxy waits for the answer and admits the origin: the rows of
+// a method's request limit on request-limit.yaml show what a request within and over the limit gets while the proxy
+// waits for this check.
 func originCheck(w http.ResponseWriter, r *http.Request, hang time.Duration) {
 	switch origin := r.Header.Get("origin"); {
+	case origin == "https://slow.acme.example" && r.Header.Get("x-gateway-question") == "browser-origin" &&
+		r.Header.Values("authorization") == nil:
+		time.Sleep(200 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
 	case origin == "https://down.example":
 		w.Header().Set("content-type", "application/json")
 		w.Header().Set("x-origin-check", "down")

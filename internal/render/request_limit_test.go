@@ -73,10 +73,12 @@ func TestRequestLimitRefusedByNginxAndHAProxy(t *testing.T) {
 	}
 }
 
-// The buffer filter is listed once, turned off, right before the Connect bridge, the place where Envoy 1.40.2 was
-// measured to refuse a Connect body and a gRPC frame one byte past a method's limit. Envoy refuses the entry without
-// max_request_bytes (measured on Envoy 1.40.2), so it holds the smallest of the routes' values, here RemoveItem's 512
-// and the prefix's 5: no route the filter is off on reads it, and none it is on on admits more.
+// In a file that writes none of the filters that wait for an answer before they pass a request on (limitProxyfile
+// writes no auth, no auth.jwt and no ask_unlisted, and no rate limit either), the buffer filter is listed once, turned
+// off, right before the Connect bridge, the place where Envoy 1.40.2 was measured to refuse a Connect body and a gRPC
+// frame one byte past a method's limit, as in 2.4.0. Envoy refuses the entry without max_request_bytes (measured on
+// Envoy 1.40.2), so it holds the smallest of the routes' values, here RemoveItem's 512 and the prefix's 5: no route the
+// filter is off on reads it, and none it is on on admits more.
 func TestRequestLimitListsTheBufferFilterRightBeforeTheBridge(t *testing.T) {
 	filters := listAt(t, renderedTree(t, limitProxyfile(true, true)), filtersAt...)
 	want := []string{"envoy.filters.http.lua", bufferFilter, "envoy.filters.http.connect_grpc_bridge", "envoy.filters.http.router"}
@@ -406,13 +408,99 @@ typed_per_filter_config:
 	}
 }
 
-// Without the Connect bridge, the buffer filter takes the bridge's place, right before the router.
+// Without the Connect bridge, in a file that writes none of the filters that wait for an answer (limitProxyfile), the
+// buffer filter takes the bridge's place, right before the router, as in 2.4.0.
 func TestRequestLimitWithoutTheBridgeSitsRightBeforeTheRouter(t *testing.T) {
 	got := filterNames(listAt(t, renderedTree(t, limitProxyfile(true, false)), filtersAt...))
 	want := []string{bufferFilter, "envoy.filters.http.router"}
 	if len(got) < len(want) || !slices.Equal(got[len(got)-len(want):], want) || strings.Count(strings.Join(got, " "), bufferFilter) != 1 {
 		t.Errorf("the filters are %q, want them to end with %q and to hold %s once", got, want, bufferFilter)
 	}
+}
+
+// Three filters may hold a request while they wait for an answer before they pass it on: the check of an origin no list
+// holds, one for each environment that writes ask_unlisted, while it asks; the token filter, while it fetches the keys
+// of a URL; and ext_authz, while it asks. The buffer filter is listed right before the first of them the file writes,
+// so a request over the buffer filter's value, a method's limit and the 5 bytes of the gRPC prefix or a plain route's
+// limit, is answered before any of them is asked about it, and its service receives none of it. While one of them holds
+// a Connect call the bridge converts, the call is counted without the prefix, so it is within that value up to 5 bytes
+// over its method's limit (docs/limits.md, "Before the filters that wait"). What Envoy 1.40.2 answers, that bound
+// included, is the battery's scenario "a method's request limit". The rate limit, CORS and RBAC the filter then comes
+// after in a file with ask_unlisted answer a refused request once its body is read. Each row is the whole list, so a
+// filter moved anywhere else, or a second buffer filter, fails it. Every file below has a rate limit and the bridge, so
+// the rows also show the filter after the rate limit when no origin check comes first.
+func TestRequestLimitListsTheBufferFilterBeforeTheFirstFilterThatWaits(t *testing.T) {
+	cases := []struct {
+		name      string
+		proxyfile string
+		want      []string
+	}{
+		{name: "auth.ask alone: right before ext_authz, after the rate limit", proxyfile: placeProxyfile(true, false),
+			want: []string{"envoy.filters.http.set_metadata", "envoy.filters.http.header_mutation", "envoy.filters.http.rbac",
+				"envoy.filters.http.cors", "envoy.filters.http.local_ratelimit", bufferFilter, "envoy.filters.http.ext_authz",
+				"envoy.filters.http.lua", "envoy.filters.http.connect_grpc_bridge", "envoy.filters.http.router"}},
+		{name: "auth.jwt alone: right before the token filter", proxyfile: placeProxyfile(false, true),
+			want: []string{"envoy.filters.http.header_mutation", "envoy.filters.http.rbac", "envoy.filters.http.cors",
+				"envoy.filters.http.local_ratelimit", bufferFilter, "envoy.filters.http.jwt_authn", "envoy.filters.http.lua",
+				"envoy.filters.http.connect_grpc_bridge", "envoy.filters.http.router"}},
+		{name: "auth.ask and auth.jwt: right before the token filter", proxyfile: placeProxyfile(true, true),
+			want: []string{"envoy.filters.http.set_metadata", "envoy.filters.http.header_mutation", "envoy.filters.http.rbac",
+				"envoy.filters.http.cors", "envoy.filters.http.local_ratelimit", bufferFilter, "envoy.filters.http.jwt_authn",
+				"envoy.filters.http.ext_authz", "envoy.filters.http.lua", "envoy.filters.http.connect_grpc_bridge",
+				"envoy.filters.http.router"}},
+		{name: "ask_unlisted in two environments with auth.ask and auth.jwt: right before the first origin check",
+			proxyfile: placeProxyfile(true, true, "live", "test"),
+			want: []string{"envoy.filters.http.set_metadata", "envoy.filters.http.header_mutation", bufferFilter,
+				"ask_unlisted:live", "ask_unlisted:test", "envoy.filters.http.rbac", "envoy.filters.http.cors",
+				"envoy.filters.http.local_ratelimit", "envoy.filters.http.jwt_authn", "envoy.filters.http.ext_authz",
+				"envoy.filters.http.lua", "envoy.filters.http.connect_grpc_bridge", "envoy.filters.http.router"}},
+		{name: "ask_unlisted alone: right before the origin check", proxyfile: placeProxyfile(false, false, "live"),
+			want: []string{"envoy.filters.http.header_mutation", bufferFilter, "ask_unlisted:live", "envoy.filters.http.rbac",
+				"envoy.filters.http.cors", "envoy.filters.http.local_ratelimit", "envoy.filters.http.lua",
+				"envoy.filters.http.connect_grpc_bridge", "envoy.filters.http.router"}},
+		{name: "none of them: right before the bridge, after the rate limit, as in 2.4.0", proxyfile: placeProxyfile(false, false),
+			want: []string{"envoy.filters.http.header_mutation", "envoy.filters.http.rbac", "envoy.filters.http.cors",
+				"envoy.filters.http.local_ratelimit", "envoy.filters.http.lua", bufferFilter,
+				"envoy.filters.http.connect_grpc_bridge", "envoy.filters.http.router"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := filterNames(listAt(t, renderedTree(t, c.proxyfile), filtersAt...)); !slices.Equal(got, c.want) {
+				t.Errorf("the filters are %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// placeProxyfile is a gateway whose service cart answers the package shop.v1 over gRPC, through an rpc entry with a rate
+// limit and the Connect bridge, and whose method AddItem writes max_request_bytes 2048. ask adds the auth check, asked
+// of accounts at /check, and jwt the token filter, whose keys are at a URL. Without unlisted, its one environment, all,
+// admits one origin by its list; with unlisted, each environment it names, in that order and each on a host of its own,
+// does, and puts an origin its list does not hold to accounts at /origin.
+func placeProxyfile(ask, jwt bool, unlisted ...string) string {
+	var b strings.Builder
+	b.WriteString("listen: 8000\nservices:\n  cart: {grpc: 5001}\n  accounts: {http: 7070}\n")
+	if ask || jwt {
+		b.WriteString("auth:\n")
+	}
+	if ask {
+		b.WriteString("  ask: accounts /check\n  timeout: 1s\n  enabled: true\n  when_unavailable: deny\n")
+	}
+	if jwt {
+		b.WriteString("  jwt: {issuer: \"https://login.example.com\", audiences: [api.example.com], keys: \"https://login.example.com/jwks.json\"}\n")
+	}
+	b.WriteString("origins:\n")
+	if len(unlisted) == 0 {
+		b.WriteString("  all: {hosts: [localhost], origins: [\"http://localhost:3000\"]}\n")
+	}
+	for _, environment := range unlisted {
+		fmt.Fprintf(&b, "  %[1]s:\n    hosts: [api.%[1]s.example.com]\n    origins: [\"https://www.%[1]s.example.com\"]\n", environment)
+		b.WriteString("    ask_unlisted: accounts /origin\n")
+	}
+	b.WriteString("routes:\n  - rpc: {to: {\"shop.v1.*\": cart}, rate_limit: {requests: 40, per: 1s, by: all}}\n")
+	b.WriteString("rpc:\n  methods:\n    - {service: shop.v1.CartService, method: AddItem, action: use, max_request_bytes: 2048}\n")
+	b.WriteString("envoy: {connect_bridge: true}\n")
+	return b.String()
 }
 
 // A method's limit holds on its own route only, so a route written before the rpc entry that takes the method's path

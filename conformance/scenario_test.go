@@ -203,6 +203,9 @@ type answer struct {
 	// proxy makes anew on an answer no stub wrote, such as the request id of its own 404.
 	made map[string]*regexp.Regexp
 	body string // the body the stub received; "" is not compared
+	// bodyBytes, on a gRPC call sent with x-stub-count-body, is how many bytes of body shop's gRPC stub must have read,
+	// its frames whole; 0 is not compared.
+	bodyBytes int64
 	// ownBody is the body of an answer the proxy wrote itself, such as its refusal of a browser origin; "" is not
 	// compared. A stub's echo is never that body, so a row that wants one also fails when a stub answered.
 	ownBody    string
@@ -232,9 +235,9 @@ type answer struct {
 	// expression matches: the request log line of a target whose line is its own and no JSON object, which logged
 	// cannot read (sendRepeated reads it, as it reads counted).
 	lineAfter *regexp.Regexp
-	// asked, on a row sent in sequence, is how many questions the stub's origin check, the check
-	// conformance/testdata/unlisted-origins.yaml's ask_unlisted names, must receive while the row's requests are sent
-	// and answered (sendRepeated reads it); nil is not compared. The answer cannot show it for an origin RBAC admits
+	// asked, on a row sent in sequence, is how many questions the stub's origin check, the check the ask_unlisted of
+	// conformance/testdata/unlisted-origins.yaml and request-limit.yaml names, must receive while the row's requests are
+	// sent and answered (sendRepeated reads it); nil is not compared. The answer cannot show it for an origin RBAC admits
 	// whether or not the check was asked.
 	asked *int
 	// receivedForms holds headers the stub must have received with a value the regular expression matches, which the
@@ -378,6 +381,9 @@ func compare(want answer, got result, mark string) []string {
 	}
 	if want.body != "" && e.Body != want.body {
 		differ("received body: got %q, want %q", e.Body, want.body)
+	}
+	if want.bodyBytes != 0 && e.BodyBytes != want.bodyBytes {
+		differ("received body bytes: got %d, want %d", e.BodyBytes, want.bodyBytes)
 	}
 	if want.noTrailers && len(e.Trailers) != 0 {
 		differ("received trailers: got %q, want none", e.Trailers)

@@ -438,6 +438,8 @@ func (d *decoder) routes(n *tree.Node) []model.Route {
 			AuthOff:   optionalText(item.Get("auth")),
 			Retries:   number(item.Get("retries")),
 			RateLimit: d.rateLimit(item.Get("rate_limit")),
+			// The check admitted a whole number from 1 to 4294967295; a key that was not written is 0.
+			MaxRequestBytes: number(item.Get("max_request_bytes")),
 		}
 		// The check lets exactly one of them through.
 		for _, kind := range format.MatchKinds {

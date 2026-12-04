@@ -241,6 +241,9 @@ type Route struct {
 	AuthOff   *Text // the `auth: off` value, kept for its position
 	Retries   int64
 	RateLimit *RateLimit // nil when not written: the route is never limited
+	// MaxRequestBytes is the largest body the route passes to its service, 0 when not written: the route has no
+	// request limit. The format check holds it to a uint32, the type Envoy reads it as.
+	MaxRequestBytes int64
 }
 
 type RPC struct {

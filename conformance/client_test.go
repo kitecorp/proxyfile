@@ -28,6 +28,7 @@ type echo struct {
 	Headers, HeaderBytes                               map[string]string
 	Body                                               string
 	Trailers                                           map[string]string
+	BodyBytes                                          int64 // shop's gRPC stub's count of the body bytes it read, when asked
 }
 
 // result is what came back for one request.
@@ -134,8 +135,9 @@ func clientTLS(t testing.TB, files tlsFiles, certificate *tls.Certificate) *tls.
 }
 
 // send sends r to the proxy's listener and reads the whole answer, trailers included: by hand when r is raw (sendRaw),
-// and otherwise through the client for its protocol.
+// and otherwise through the client for its protocol. A header value that holds withToken carries the run's token there.
 func (w *world) send(r request) result {
+	r = w.tokened(r)
 	if r.raw {
 		if r.noCertificate || r.otherCA || r.expired || r.forgedMark || r.proto == "grpc" {
 			panic(fmt.Sprintf("the battery sends a raw request with the client certificate and no forged mark over http/1.1 or h2, not %+v", r))
