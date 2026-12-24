@@ -476,6 +476,21 @@
                 "pattern": "^[a-z][a-z0-9-]* /[^\\t\\n\\f\\r ]*$",
                 "type": "string"
               },
+              "headers": {
+                "additionalProperties": {
+                  "description": "The value the header has on every request the environment serves.",
+                  "pattern": "^[!-$\u0026-~]([ -$\u0026-~]*[!-$\u0026-~])?$",
+                  "type": "string"
+                },
+                "description": "The request headers the gateway writes on every request a route of the environment takes, over any value the client sent, by header name.",
+                "propertyNames": {
+                  "not": {
+                    "pattern": "^(x-envoy-|x-gateway-|x-forwarded-|x-amzn-|x-request-id$)"
+                  },
+                  "pattern": "^x-[a-z0-9][a-z0-9-]*$"
+                },
+                "type": "object"
+              },
               "hosts": {
                 "description": "The host names the environment serves, without a port.",
                 "items": {
@@ -501,6 +516,14 @@
                 "description": "The question sent to the check ask_unlisted names, in x-gateway-question.",
                 "pattern": "^[A-Za-z0-9._-]+$",
                 "type": "string"
+              },
+              "services": {
+                "description": "The rpc services the environment serves, by full name; it serves every route when not written.",
+                "items": {
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$",
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [

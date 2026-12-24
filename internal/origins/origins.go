@@ -1,5 +1,6 @@
 // Package origins reads the browser origins: the CORS settings every environment shares and, for each environment,
-// its hosts and the browser origins it admits. They are written in the proxyfile, or in an origins file it names.
+// its hosts, the browser origins it admits, the rpc services it serves and the headers written on its requests. They
+// are written in the proxyfile, or in an origins file it names.
 package origins
 
 import (
@@ -30,9 +31,17 @@ type CORS struct {
 
 type Environment struct {
 	Name                     string
-	Hosts, Origins, Patterns []string  // nil when not written or empty
-	AskUnlisted              *Check    // nil when ask_unlisted is not written
-	Pos                      model.Pos // the environment's mapping in an origins file; its key in the proxyfile
+	Hosts, Origins, Patterns []string     // nil when not written or empty
+	AskUnlisted              *Check       // nil when ask_unlisted is not written
+	Services                 []model.Text // the rpc services it serves, by full name; nil when not written: it serves every route
+	Headers                  []Header     // written order; nil when not written or empty
+	Pos                      model.Pos    // the environment's mapping in an origins file; its key in the proxyfile
+}
+
+// Header is one entry of an environment's headers: a request header the gateway writes on its requests.
+type Header struct {
+	Name, Value string
+	Pos         model.Pos // the header's name
 }
 
 // Check is an environment's ask_unlisted: the service and the path asked about a browser origin that the environment's
@@ -183,6 +192,8 @@ func (r *reader) environments(holder *tree.Node, none string, list []writtenEnvi
 			Origins:     r.values(name, item, originList),
 			Patterns:    r.values(name, item, patternList),
 			AskUnlisted: r.check(name, item),
+			Services:    r.services(name, item),
+			Headers:     headers(item),
 			Pos:         w.pos,
 		})
 	}
@@ -204,6 +215,41 @@ func (r *reader) check(environment string, item *tree.Node) *Check {
 	return &Check{Service: model.Text{Value: service, Pos: ask.Pos}, Path: path, Question: item.GetText("question")}
 }
 
+// services reads the rpc services an environment serves, nil when not written. The format check holds the form of each
+// name, and whether a routed method has it is read once the methods are (render.Read). An empty list is refused: such
+// an environment would serve nothing, and read as a key that was not written it would serve every route.
+func (r *reader) services(environment string, item *tree.Node) []model.Text {
+	n := item.Get("services")
+	if n == nil {
+		return nil
+	}
+	if len(n.Items) == 0 {
+		r.Add(n.Pos, "environment %q: services is empty", environment)
+	}
+	var services []model.Text
+	var names []string
+	for _, service := range n.Items {
+		services = append(services, model.Text{Value: service.Text, Pos: service.Pos})
+		names = append(names, service.Text)
+	}
+	r.ordered(environment, "services", n.Pos, names)
+	return services
+}
+
+// headers reads the request headers written on an environment's requests, in the written order. The format check holds
+// the form of each name and value.
+func headers(item *tree.Node) []Header {
+	n := item.Get("headers")
+	if n == nil {
+		return nil
+	}
+	var list []Header
+	for _, entry := range n.Entries {
+		list = append(list, Header{Name: entry.Key, Value: entry.Value.Text, Pos: entry.KeyPos})
+	}
+	return list
+}
+
 // values returns the texts of one list of an environment, after it checks each against the list's form and the
 // whole against the list's order.
 func (r *reader) values(environment string, item *tree.Node, rule list) []string {
@@ -218,10 +264,15 @@ func (r *reader) values(environment string, item *tree.Node, rule list) []string
 		}
 		texts = append(texts, value.Text)
 	}
-	if !slices.Equal(texts, slices.Compact(slices.Sorted(slices.Values(texts)))) {
-		r.Add(n.Pos, "environment %q: the %s are not sorted, or list one twice", environment, rule.key)
-	}
+	r.ordered(environment, rule.key, n.Pos, texts)
 	return texts
+}
+
+// ordered checks the order of the list written as key at pos: its texts are sorted in byte order with none twice.
+func (r *reader) ordered(environment, key string, pos model.Pos, texts []string) {
+	if !slices.Equal(texts, slices.Compact(slices.Sorted(slices.Values(texts)))) {
+		r.Add(pos, "environment %q: the %s are not sorted, or list one twice", environment, key)
+	}
 }
 
 // Envoy refuses a domain written twice in one route configuration ("Only unique values for domains are permitted",

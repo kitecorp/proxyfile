@@ -89,12 +89,12 @@ example commits what the nginx and HAProxy generators write for it, or the refus
 refuses a key the example writes (`nginx.refused`, `haproxy.refused`). Each generator's column in
 [`docs/portability.md`](docs/portability.md#support-by-proxy-from-the-generators) says which keys it writes and what to
 write instead of a key it refuses, and [`docs/nginx.md`](docs/nginx.md) and [`docs/haproxy.md`](docs/haproxy.md) say
-what each proxy's file does differently from Envoy's. The other directories under [`examples/`](examples/) add
-an auth check, a token verified at the proxy, RPC routes read from `.proto` files, tracing, several backends, health
-checks, TLS, rate limits and nearly every key, and `examples/portable` holds the keys every generator is to render
-alike, which the conformance battery runs on each proxy. Each example keeps each form in a folder of its own, under the
-names above and beside the files it renders, so `render` and `check` find the proxyfile in any of them with no file
-given.
+what each proxy's file does differently from Envoy's. The other directories under [`examples/`](examples/) add an auth
+check, a token verified at the proxy, RPC routes read from `.proto` files, tracing, several backends, health checks,
+TLS, rate limits, two sites behind one gateway and nearly every key, and `examples/portable` holds the keys every
+generator is to render alike, which the conformance battery runs on each proxy. Each example keeps each form in a folder
+of its own, under the names above and beside the files it renders, so `render` and `check` find the proxyfile in any of
+them with no file given.
 
 ## Install
 
@@ -103,8 +103,8 @@ The release has `proxyfile-linux-amd64`, `proxyfile-linux-arm64`, `proxyfile-dar
 `proxyfile-darwin-arm64`, with `checksums.txt` and `proxyfile.schema.json` beside them.
 
 ```sh
-curl -fsSLO https://github.com/kitecorp/proxyfile/releases/download/v2.5.0/proxyfile-linux-amd64
-curl -fsSLO https://github.com/kitecorp/proxyfile/releases/download/v2.5.0/checksums.txt
+curl -fsSLO https://github.com/kitecorp/proxyfile/releases/download/v2.6.0/proxyfile-linux-amd64
+curl -fsSLO https://github.com/kitecorp/proxyfile/releases/download/v2.6.0/checksums.txt
 shasum -a 256 -c --ignore-missing checksums.txt
 install -m 0755 proxyfile-linux-amd64 /usr/local/bin/proxyfile
 ```
@@ -112,13 +112,13 @@ install -m 0755 proxyfile-linux-amd64 /usr/local/bin/proxyfile
 In a Dockerfile, copy the program out of the image. The image holds `/proxyfile` and nothing else.
 
 ```dockerfile
-COPY --from=ghcr.io/kitecorp/proxyfile:2.5.0 /proxyfile /usr/local/bin/proxyfile
+COPY --from=ghcr.io/kitecorp/proxyfile:2.6.0 /proxyfile /usr/local/bin/proxyfile
 ```
 
 With Go installed (the Go version `go.mod` names or newer):
 
 ```sh
-go install github.com/kitecorp/proxyfile/v2/cmd/proxyfile@v2.5.0
+go install github.com/kitecorp/proxyfile/v2/cmd/proxyfile@v2.6.0
 ```
 
 ## Commands

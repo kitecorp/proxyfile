@@ -392,6 +392,37 @@ func TestReadProblems(t *testing.T) {
 			want: []string{`g.yaml:8:19: "ask_unlisted" must be a service and a path, such as accounts /check`}},
 		{name: "a question with no origin check", document: asking.Replaced(8, 8),
 			want: []string{`g.yaml:8:5: environment "live": question is written, but ask_unlisted is not`}},
+		// Envoy reads a % in a value it writes as the start of a substitution, so the value would not arrive as written.
+		{name: "a header an environment writes, its value holding a %",
+			document: asking.Inserted(10, `    headers: {x-site: "100%"}`),
+			want: []string{`g.yaml:10:23: "x-site" must be one printable ASCII character or more, none of them %, ` +
+				`with no space at either end`}},
+		// The format refuses a header with a meaning in every gateway, each for its own reason, and lets x-site pass.
+		{name: "headers of an environment that have a meaning in every gateway", document: asking.Replaced(9, 9,
+			"    headers:", "      x-site: shop", "      host: a", "      authorization: a", "      x-gateway-action: a",
+			"      x-envoy-retry-on: a", "      x-amzn-trace-id: a", "      x-request-id: a"),
+			want: []string{
+				`g.yaml:11:7: the header name "host" must be a lower-case header name that starts with x-`,
+				`g.yaml:12:7: the header name "authorization" must be a lower-case header name that starts with x-`,
+				`g.yaml:13:7: the header name "x-gateway-action" must not be x-gateway-*: the gateway writes such headers for its checks`,
+				`g.yaml:14:7: the header name "x-envoy-retry-on" must not be x-envoy-*: Envoy takes instructions from such headers and writes some itself`,
+				`g.yaml:15:7: the header name "x-amzn-trace-id" must not be x-amzn-*: a load balancer and a tracing provider write such headers`,
+				`g.yaml:16:7: the header name "x-request-id" must not be x-request-id: it holds the id that follows a request from service to service`,
+			}},
+		// The reader refuses a header another key of the file gives a meaning, once the format finds nothing to refuse.
+		{name: "headers of an environment that another key names", document: strings.Replace(asking.Replaced(9, 9,
+			"    headers:", "      x-site: shop", "      x-user-id: a", "      x-subject: a", "      x-key: a", "      x-token: a",
+			"      x-user-key: a",
+			"auth: {ask: web /check, timeout: 2s, enabled: true, when_unavailable: deny, only_with_header: x-key, "+
+				"accept: [x-user-id], jwt: {issuer: i, audiences: any, keys: /k.json, header: x-token, claims: {x-subject: sub}}}"),
+			"web: {http: 3000}", "web: {http: 3000, balance: hash, hash: {header: x-user-key}}", 1),
+			want: []string{
+				`g.yaml:11:7: environment "live": headers: "x-user-id" is a header auth.accept names`,
+				`g.yaml:12:7: environment "live": headers: "x-subject" is a header auth.jwt.claims names`,
+				`g.yaml:13:7: environment "live": headers: "x-key" is the header auth.only_with_header names`,
+				`g.yaml:14:7: environment "live": headers: "x-token" is the header that carries the token of auth.jwt`,
+				`g.yaml:15:7: environment "live": headers: "x-user-key" is the header services.web.hash.header names`,
+			}},
 		// A plain route may limit the body it passes on, routes[].max_request_bytes: a whole number of bytes from 1 to
 		// 4294967295, the largest uint32, which Envoy reads the value as; a plain route adds no prefix to the body. The
 		// value is refused at its own column, in both forms.

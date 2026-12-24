@@ -111,7 +111,7 @@ func TestReadProblems(t *testing.T) {
 		{name: "no environment", file: `{"environments": []}`,
 			want: []string{`o.json:1:18: the file names no environment`}},
 		{name: "unknown key", file: `{"environments": [{"name": "a", "hosts": ["x.example"], "domains": []}]}`,
-			want: []string{`o.json:1:57: unknown key "domains"; known here: ask_unlisted, hosts, name, origins, patterns, question`}},
+			want: []string{`o.json:1:57: unknown key "domains"; known here: ask_unlisted, headers, hosts, name, origins, patterns, question, services`}},
 		{name: "name twice", file: `{"environments": [{"name": "a", "hosts": ["x.example"]}, {"name": "a", "hosts": ["y.example"]}]}`,
 			want: []string{`o.json:1:58: environment "a" is listed twice`}},
 		// Both spellings of no name, counted from 1; two environments without a name are not also listed twice.
@@ -261,6 +261,22 @@ func TestInline(t *testing.T) {
 				{Name: "live", Hosts: []string{"api.example.org"}, Pos: model.Pos{File: "g.yaml", Line: 4, Column: 3}},
 			},
 		}},
+		// The services keep their positions, by which render names one no routed method has, and the headers the written
+		// order, which is not sorted here.
+		{name: "services and headers", document: testsupport.Document{
+			`origins:`,
+			`  shop:`,
+			`    hosts: [shop.example]`,
+			`    services: [shop.v1.CartService, shop.v1.OrderService]`,
+			`    headers: {x-site: "shop front", x-region: eu}`,
+		}.String(), want: &File{Environments: []Environment{{Name: "shop", Hosts: []string{"shop.example"},
+			Services: []model.Text{{Value: "shop.v1.CartService", Pos: model.Pos{File: "g.yaml", Line: 4, Column: 16}},
+				{Value: "shop.v1.OrderService", Pos: model.Pos{File: "g.yaml", Line: 4, Column: 37}}},
+			Headers: []Header{{Name: "x-site", Value: "shop front", Pos: model.Pos{File: "g.yaml", Line: 5, Column: 15}},
+				{Name: "x-region", Value: "eu", Pos: model.Pos{File: "g.yaml", Line: 5, Column: 37}}},
+			Pos: model.Pos{File: "g.yaml", Line: 2, Column: 3}}}}},
+		{name: "services empty", document: "origins: {a: {hosts: [x.example], services: []}}\n",
+			problems: []string{`g.yaml:1:45: environment "a": services is empty`}},
 		{name: "no environment", document: "origins: {}\n",
 			problems: []string{`g.yaml:1:10: "origins" names no environment`}},
 		{name: "host in two environments", document: "origins: {a: {hosts: [x.example]}, b: {hosts: [x.example]}}\n",

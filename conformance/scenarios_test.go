@@ -17,7 +17,7 @@ import (
 // wait beside the rest of their own scenario alone: a later scenario's quiet and burst count on nothing else reaching
 // the proxy meanwhile. The rate limit runs last, so the requests the scenarios before it send to its route come first,
 // and its quiet lets that route's bucket fill again before its burst.
-var scenarios = []scenario{routing, mutualTLS, cors, unlisted, auth, toldScheme, timeout, retry, gRPC, requestLimit, routeLimit, paths, asWritten, offRoute, clientKeys, hash, tracing, tracingRetried, rateLimit, cost, backendLimits, traffic}
+var scenarios = []scenario{routing, mutualTLS, cors, unlisted, environment, auth, toldScheme, timeout, retry, gRPC, requestLimit, routeLimit, paths, asWritten, offRoute, clientKeys, hash, tracing, tracingRetried, rateLimit, cost, backendLimits, traffic}
 
 // get is a GET over HTTP/1.1 to localhost, a host of the example's local environment.
 func get(path string) request {
@@ -1175,6 +1175,70 @@ var unlisted = scenario{name: "an origin no list holds",
 // unlistedKeys are what the rows of an origin no list holds depend on: the check the environment puts it to, and the
 // question that check is asked.
 var unlistedKeys = []string{"origins.<environment name>.ask_unlisted", "origins.<environment name>.question"}
+
+// environment: what an environment's services and headers change, on environment-services.yaml, whose partner
+// (api.example.org) writes both keys, shop (shop.example.com) headers alone and local neither. Each request a
+// route takes sends an x-site of its own, forged, as a header or as a trailer, and the stub's checks tell what x-site
+// they received: the auth check reports it under the token report-site, and the origin check admits
+// https://site.acme.example only when it is sent shop's value. The three rows no route takes, two answered 404 and a
+// gRPC call answered HTTP 200 with grpc-status 12, carry an origin and a token the stub's checks refuse, so a proxy
+// that asked either check would answer with a refusal in place of these, and want.asked counts the origin check's
+// questions. shop's gRPC row calls the very method partner does not serve, so the file routes it.
+var environment = scenario{name: "an environment's services and headers",
+	exchanges: []exchange{
+		{name: "a method of a service the environment names is served with the environment's header",
+			keys: []string{"origins.<environment name>.services", "origins.<environment name>.headers"},
+			send: request{proto: "grpc", method: "POST", host: "api.example.org", path: "/example.accounts.v1.ProfileService/GetProfile",
+				headers: map[string]string{"x-site": "forged"}},
+			want: answer{status: 200, grpcStatus: "0", service: "shop", path: "/example.accounts.v1.ProfileService/GetProfile",
+				received: map[string]string{"x-site": "partner"}}},
+		{name: "a method of a service the environment does not name is answered 404 and no check is asked",
+			keys: []string{"origins.<environment name>.services"},
+			send: request{proto: "http/1.1", method: "POST", host: "api.example.org", path: "/example.shop.v1.CartService/AddItem", body: "{}",
+				headers: map[string]string{"content-type": "application/json", "origin": checkRefuses, "authorization": "Bearer deny-401"}},
+			want: answer{status: 404, asked: new(0)}},
+		{name: "a gRPC call to a method of a service the environment does not name is answered grpc-status 12 and no check is asked",
+			keys: []string{"origins.<environment name>.services"},
+			send: request{proto: "grpc", method: "POST", host: "api.example.org", path: "/example.shop.v1.CartService/AddItem",
+				headers: map[string]string{"origin": checkRefuses, "authorization": "Bearer deny-401"}},
+			want: answer{status: 200, grpcStatus: "12", asked: new(0)}},
+		{name: "a plain route's path is answered 404 on an environment with services and no check is asked",
+			keys: []string{"origins.<environment name>.services"},
+			send: request{proto: "http/1.1", method: "GET", host: "api.example.org", path: "/",
+				headers: map[string]string{"origin": checkRefuses, "authorization": "Bearer deny-401"}},
+			want: answer{status: 404, asked: new(0)}},
+		{name: "the auth check receives the environment's header and not the client's",
+			keys: []string{"origins.<environment name>.headers", "auth.ask", "auth.accept"},
+			send: request{proto: "grpc", method: "POST", host: "shop.example.com", path: "/example.shop.v1.CartService/AddItem",
+				headers: map[string]string{"x-site": "forged", "authorization": "Bearer report-site"}},
+			want: answer{status: 200, grpcStatus: "0", service: "shop",
+				received: map[string]string{"x-site": "shop", "x-user-check": "site=shop"}}},
+		{name: "a client's header another environment writes reaches neither the service nor the check",
+			keys: []string{"origins.<environment name>.headers", "auth.ask", "auth.accept"},
+			send: request{proto: "http/1.1", method: "GET", host: "localhost", path: "/products/1",
+				headers: map[string]string{"x-site": "forged", "authorization": "Bearer report-site"}},
+			want: answer{status: 200, service: "shop", received: map[string]string{"x-user-check": "site="}, absent: []string{"x-site"}}},
+		{name: "the origin check receives the environment's header and not the client's",
+			keys: []string{"origins.<environment name>.headers", "origins.<environment name>.ask_unlisted"},
+			send: request{proto: "http/1.1", method: "GET", host: "shop.example.com", path: "/products/1",
+				headers: map[string]string{"x-site": "forged", "origin": "https://site.acme.example"}},
+			want: answer{status: 200, service: "shop", headers: map[string]string{"access-control-allow-origin": "https://site.acme.example"},
+				received: map[string]string{"x-site": "shop"}, asked: new(1)}},
+		{name: "a client's trailer of the header's name does not reach the service of an environment that writes it",
+			keys: []string{"origins.<environment name>.headers"}, send: forgedTrailer("shop.example.com"),
+			want: answer{status: 200, service: "shop", received: map[string]string{"x-site": "shop"}, noTrailers: true}},
+		{name: "a client's trailer of a header another environment writes does not reach the service",
+			keys: []string{"origins.<environment name>.headers"}, send: forgedTrailer("localhost"),
+			want: answer{status: 200, service: "shop", absent: []string{"x-site"}, noTrailers: true}},
+	}}
+
+// forgedTrailer is a gRPC call to host over HTTP/2, sent by hand, with an x-site of the client's own after its message.
+// It declares the trailer, because Go's server, which the stub is, reports no undeclared one over HTTP/2.
+func forgedTrailer(host string) request {
+	return request{proto: "h2", method: "POST", host: host, path: "/example.shop.v1.CartService/AddItem", raw: true, body: framed(0, ""),
+		headers:  map[string]string{"content-type": "application/grpc", "te": "trailers", "trailer": "x-site"},
+		trailers: map[string]string{"x-site": "forged"}}
+}
 
 // checkAdmits is an origin the stub's origin check admits and checkAdmitsHTTP another, the same host over http,
 // checkRefuses one it refuses, checkDown one it answers 503, and checkLate one it answers 200 after the gateway stops

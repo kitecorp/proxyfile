@@ -95,6 +95,8 @@ var ExampleForms = []ExampleForm{
 	{Dir: "tls/hocon", File: "Proxyfile"},
 	{Dir: "limited/yaml", File: "proxyfile.yaml"},
 	{Dir: "limited/hocon", File: "Proxyfile"},
+	{Dir: "sites/yaml", File: "proxyfile.yaml"},
+	{Dir: "sites/hocon", File: "Proxyfile"},
 }
 
 // PartialMethods is the rpc.methods block that, appended to examples/partial/yaml/proxyfile.yaml, writes in the

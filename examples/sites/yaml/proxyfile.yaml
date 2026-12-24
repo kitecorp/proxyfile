@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../../schema/proxyfile.schema.json
+# One gateway for two sites. partner serves the methods of one rpc service and nothing else: any other path under its
+# host is answered 404. Each site writes x-site on its requests, so the services and the check know which site's host
+# a request asked for, and a client's own x-site is removed in both (docs/origins.md).
+listen: 8000
+services:
+  shop: {http: 8080, grpc: 8081}
+  accounts: {http: 7070}
+auth: {ask: accounts /check, timeout: 2s, enabled: true, when_unavailable: deny, accept: [x-user-id]}
+origins:
+  shop:
+    hosts: [shop.example.com]
+    headers: {x-site: shop}
+  partner:
+    hosts: [api.example.org]
+    services: [example.accounts.v1.ProfileService]
+    headers: {x-site: partner}
+routes:
+  - rpc: {to: {"*": shop}}
+  - {name: shop, prefix: /, to: shop}
+rpc:
+  methods:
+    - {service: example.accounts.v1.ProfileService, method: GetProfile, action: read}
+    - {service: example.shop.v1.CartService, method: AddItem}

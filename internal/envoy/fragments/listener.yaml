@@ -132,14 +132,16 @@ filter_chains:
 {{- if or .Removed .Auth .Downstream}}
       # These headers are removed before routing and before every filter, so no route, filter or service sees a
       # client's copy, in this order: the names in remove_from_clients; with auth.ask, the question headers
-      # x-gateway-action and x-gateway-reports and each accept name; with auth.jwt, each claims header; each of these
-      # unless an entry before it already covers it (an exact entry equal to it, or a prefix entry it starts with); with
-      # auth.ask, Envoy's mark x-envoy-auth-failure-mode-allowed; with tracing, x-envoy-downstream-service-cluster and
-      # x-envoy-downstream-service-node; and with otel, x-envoy-decorator-operation, which would rename the span; each
-      # of the last three unless an entry before it covers it (downstreamRemoved in generate.go).
-      # The question headers, the accept headers and the claims headers are removed whether or not
-      # remove_from_clients lists them, because a client must not be able to forge what the gateway asks the check,
-      # what the check says or what the token says (generator.RemovedFromClients builds the list). Envoy 1.40.2,
+      # x-gateway-action and x-gateway-reports and each accept name; with auth.jwt, each claims header; each header an
+      # environment of origins writes; each of these unless an entry before it already covers it (an exact entry equal
+      # to it, or a prefix entry it starts with); with auth.ask, Envoy's mark x-envoy-auth-failure-mode-allowed; with
+      # tracing, x-envoy-downstream-service-cluster and x-envoy-downstream-service-node; and with otel,
+      # x-envoy-decorator-operation, which would rename the span; each of the last three unless an entry before it
+      # covers it (downstreamRemoved in generate.go).
+      # The question headers, the accept headers, the claims headers and the environments' headers are removed whether
+      # or not remove_from_clients lists them, because a client must not be able to forge what the gateway asks the
+      # check, what the check says, what the token says or which environment a request came to, also in an environment
+      # that writes no such header (generator.RemovedFromClients builds the list). Envoy 1.40.2,
       # http_connection_manager.proto: early_header_mutation_extensions "will be called before any routing, tracing, or
       # any filter processing"; the extension's mutations are config.common.mutation_rules.v3.HeaderMutation (remove,
       # remove_on_match). The extension is left out when there is nothing to remove, because it needs at least one

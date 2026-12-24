@@ -1,0 +1,34 @@
+# The sites example in HOCON. It gives the same envoy.yaml as ../yaml/proxyfile.yaml.
+listen = 8000
+services {
+  shop { http = 8080, grpc = 8081 }
+  accounts { http = 7070 }
+}
+auth {
+  ask = accounts /check
+  timeout = 2s
+  enabled = true
+  when_unavailable = deny
+  accept = [x-user-id]
+}
+origins {
+  shop {
+    hosts = [shop.example.com]
+    headers { x-site = shop }
+  }
+  partner {
+    hosts = [api.example.org]
+    services = [example.accounts.v1.ProfileService]
+    headers { x-site = partner }
+  }
+}
+routes = [
+  { rpc { to { "*" = shop } } }
+  { name = shop, prefix = /, to = shop }
+]
+rpc {
+  methods = [
+    { service = example.accounts.v1.ProfileService, method = GetProfile, action = read }
+    { service = example.shop.v1.CartService, method = AddItem }
+  ]
+}

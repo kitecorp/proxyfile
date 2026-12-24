@@ -20,7 +20,12 @@
 # Each RPC route's own entry of this filter adds its question for the check (x-gateway-action, x-gateway-reports). It
 # runs before ext_authz, because in HTTP mode ext_authz builds the check from the request's headers as they are when
 # it runs (ext_authz.cc, decodeHeaders), so it copies only a header already there; header_mutation.cc decodeHeaders
-# applies this filter's own mutations first, then the route's.
+# applies this filter's own mutations first, then the route's, then its virtual host's: an environment that writes
+# headers writes them in its virtual host's entry (virtual-host.yaml), so both checks after this filter are sent them.
+#
+# A client may send a header's name as a trailer too, after the body, and a gRPC service receives a trailer as it was
+# sent. The early removal (listener.yaml) reads the headers alone and has no setting for trailers, so this filter
+# removes each written name from the trailers, in every environment.
 #
 # Status alpha, security posture unknown in Envoy 1.40.2's extensions_metadata.yaml; it reads no client input.
 name: envoy.filters.http.header_mutation
@@ -33,4 +38,10 @@ typed_config:
         append_action: APPEND_IF_EXISTS_OR_ADD
 {{- if .Check}}
     - remove: x-envoy-upstream-service-time
+{{- end}}
+{{- with .Written}}
+    request_trailers_mutations:
+{{- range .}}
+    - remove: {{q .Name}}
+{{- end}}
 {{- end}}

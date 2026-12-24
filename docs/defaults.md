@@ -74,11 +74,13 @@ what that is.
 - **Headers are removed early.** Everything in `remove_from_clients`, and with `auth.ask` the header
   `x-envoy-auth-failure-mode-allowed`, is removed before routing and before any filter. With `auth.ask`, the gateway
   also removes from clients the two question headers and every header the check may set (each name of `auth.accept`),
-  and with `auth.jwt` every header a verified token sets (each header of `auth.jwt.claims`), whether or not
-  `remove_from_clients` lists them, because a client must not be able to forge what the gateway asks the check, what
-  the check says or what the token says. With `tracing` (or `envoy.tracing`), `x-envoy-downstream-service-cluster` and
+  and with `auth.jwt` every header a verified token sets (each header of `auth.jwt.claims`), and every header an
+  environment of `origins` writes, in every environment, whether or not `remove_from_clients` lists them, because a
+  client must not be able to forge what the gateway asks the check, what the check says, what the token says or which
+  environment a request came to. With `tracing` (or `envoy.tracing`), `x-envoy-downstream-service-cluster` and
   `x-envoy-downstream-service-node` are removed after those, and with `otel`, `x-envoy-decorator-operation` last, which
-  a client could otherwise use to rename the span; each unless an entry before it covers it.
+  a client could otherwise use to rename the span; each unless an entry before it covers it. A header an environment
+  writes is removed from the request's trailers too, by the header mutation filter.
 - **No `tracing` and no `envoy.tracing`: no tracer.** [Tracing](tracing.md) says what the key writes.
 - **No `auth.send_request`: the check sees the path of `ask` only.** [What the check is
   told](auth.md#what-the-check-is-told) says what the key adds.

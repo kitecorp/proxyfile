@@ -62,8 +62,9 @@ typed_config:
 {{- if .Check.Allow}}
       failure_mode_allow_header_add: true
 {{- end}}
-      # The client's headers named by send, and the route's question; no other client header reaches the check but
-      # those HTTP mode always sends: Authorization, Host, the method and the path above, with Content-Length 0
+      # The client's headers named by send, each header an environment writes (virtual-host.yaml), of which no client's
+      # copy is left (listener.yaml), and the route's question; no other client header reaches the check but those HTTP
+      # mode always sends: Authorization, Host, the method and the path above, with Content-Length 0
       # (check_request_utils.cc, toRequestMatchers; ext_authz_http_impl.cc).
       allowed_headers:
         patterns:

@@ -73,7 +73,15 @@ func under(v visit, f Field, path, class string) {
 	case Dict:
 		value := values(path, f)
 		meaning := strings.TrimSpace(escape(f.Key.Doc) + " " + escape(f.Item.Doc))
-		v(value, meaning, class, sentence(form(*f.Item)), "The "+escape(f.Key.Name)+" is "+escape(f.Key.Expect)+".", f.Item.Rule)
+		name := "The " + escape(f.Key.Name) + " is " + escape(f.Key.Expect)
+		if len(f.Key.Except) > 0 {
+			var except []string
+			for _, e := range f.Key.Except {
+				except = append(except, e.Name)
+			}
+			name += ", and none of " + codes(except, "and")
+		}
+		v(value, meaning, class, sentence(form(*f.Item)), name+".", f.Item.Rule)
 		under(v, *f.Item, value, class)
 	case Either:
 		for _, choice := range f.Choices {

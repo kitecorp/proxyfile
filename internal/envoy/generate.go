@@ -35,16 +35,16 @@ var fragments embed.FS
 //go:embed fragments/connect-status.lua
 var connectStatus string
 
-// The filters, in order: set_metadata, the header mutation (Vary on every answer, and each RPC route's question for the
-// check), the check of each environment that writes ask_unlisted, the RBAC refusal of a foreign browser origin, CORS,
-// the rate limit (with a rate_limit), the token filter (with auth.jwt), ext_authz (with auth.ask), the Lua filter that
-// corrects the status of the bridge's errors (with envoy.connect_bridge), the Connect-gRPC bridge (with
-// envoy.connect_bridge), the router. The buffer filter, which holds a request to its route's limit (with a method or a
-// plain route that writes max_request_bytes), is listed among them right before the first filter the gateway writes
-// that afterBuffer marks. What that place costs, on a route with a limit: the filters after it see a request only once
-// its body is whole, so ext_authz is asked after the body arrived and a request a later filter refuses is read whole
-// first; with ask_unlisted, a request over the buffer filter's value is answered before the rate limit counts it and
-// with no CORS headers (filter-buffer.yaml).
+// The filters, in order: set_metadata, the header mutation (Vary on every answer, each RPC route's question for the
+// check, and the headers an environment writes on its requests), the check of each environment that writes ask_unlisted,
+// the RBAC refusal of a foreign browser origin, CORS, the rate limit (with a rate_limit), the token filter (with
+// auth.jwt), ext_authz (with auth.ask), the Lua filter that corrects the status of the bridge's errors (with
+// envoy.connect_bridge), the Connect-gRPC bridge (with envoy.connect_bridge), the router. The buffer filter, which
+// holds a request to its route's limit (with a method or a plain route that writes max_request_bytes), is listed among
+// them right before the first filter the gateway writes that afterBuffer marks. What that place costs, on a route with
+// a limit: the filters after it see a request only once its body is whole, so ext_authz is asked after the body arrived
+// and a request a later filter refuses is read whole first; with ask_unlisted, a request over the buffer filter's value
+// is answered before the rate limit counts it and with no CORS headers (filter-buffer.yaml).
 // An origin no list holds is put to its environment's check before RBAC, which reads the check's answer; the check is
 // written once for the environment and turned on by its virtual host, never once for each route
 // (filter-unlisted-origin.yaml). A foreign origin is refused before ext_authz could call the check; a browser's
@@ -166,21 +166,27 @@ func Generate(in generator.Input) ([]generator.File, error) {
 	if g.JWT != nil && g.JWT.URL != "" {
 		clusters = append(clusters, b.fill("cluster.yaml", keysCluster(g)))
 	}
-	// Every virtual host holds the same routes, so they share one node, which the encoder writes out in full at each
-	// place. An environment that writes ask_unlisted holds them after a refused route of its own, which turns its check
-	// off (route-refused.yaml); the check is turned on once, for the whole virtual host (virtual-host.yaml).
-	sharedRoutes := sequence(b.routes(in)...)
+	// Every virtual host holds the same routes after its refused route, so they share the routes' nodes, which the
+	// encoder writes out in full at each place; one whose environment writes services holds the routes of those services'
+	// methods alone. The refused route is an environment's own when it writes ask_unlisted, because it turns the
+	// environment's check off (route-refused.yaml); the check is turned on once, for the whole virtual host
+	// (virtual-host.yaml).
+	refused, sharedRoutes := b.refused(""), b.routes(in)
 	var virtualHosts []*yaml.Node
 	for _, environment := range in.Origins.Environments {
-		routes := sharedRoutes
+		first, routes := refused, sharedRoutes
 		if environment.AskUnlisted != nil {
-			routes = sequence(slices.Concat([]*yaml.Node{b.refused(unlistedCheck(environment))}, sharedRoutes.Content[1:])...)
+			first = b.refused(unlistedCheck(environment))
 		}
-		virtualHosts = append(virtualHosts,
-			b.fill("virtual-host.yaml", virtualHost(environment, in.Origins.CORS), splice{"routes", routes}))
+		if environment.Services != nil {
+			routes = b.rpcRoutes(g, g.RPCEntry(), served(in.RPC, environment.Services))
+		}
+		virtualHosts = append(virtualHosts, b.fill("virtual-host.yaml", virtualHost(environment, in.Origins.CORS),
+			splice{"routes", sequence(slices.Concat([]*yaml.Node{first}, routes)...)}))
 	}
-	filterValues := data{"Namespace": g.Envoy.Namespace, "Check": check(g), "JWT": jwt(g), "Script": connectStatus,
-		"RateLimitNamespace": rateLimitNamespace(g.Envoy.Namespace), "Buckets": generator.Buckets(g)}
+	written := generator.WrittenHeaders(in.Origins)
+	filterValues := data{"Namespace": g.Envoy.Namespace, "Check": check(in), "JWT": jwt(g), "Script": connectStatus,
+		"RateLimitNamespace": rateLimitNamespace(g.Envoy.Namespace), "Buckets": generator.Buckets(g), "Written": written}
 	var filters []*yaml.Node
 	// The router is written in every file and marked, so a limit always finds its place.
 	limit := requestLimits(in)
@@ -201,7 +207,7 @@ func Generate(in generator.Input) ([]generator.File, error) {
 	if g.Auth != nil {
 		logs = append(logs, b.fill("log-auth-unavailable.yaml", data{"Namespace": g.Envoy.Namespace}))
 	}
-	removed := generator.RemovedFromClients(g)
+	removed := generator.RemovedFromClients(g, written...)
 	listenerSplices := []splice{
 		{"access_log", sequence(logs...)},
 		{"http_filters", sequence(filters...)},
@@ -340,41 +346,14 @@ func health(service model.Service, protocol model.Protocol) data {
 	}
 }
 
-// routes is the route list every virtual host holds: the refused route (route-refused.yaml), then the plain routes in
-// the order written, with the RPC routes, sorted by path, at the place of the rpc entry. The route of a method with a
-// request limit follows, on its path, the route that refuses a GET (rpc-route-get.yaml), the one that refuses a request
-// whose path carries a query (rpc-route-query.yaml) and the three that refuse a compressed request
-// (rpc-route-compressed.yaml), each carrying the method route's metadata and question (carried). The five are filled
-// from one data value, the method's name, path and what they carry, and the compressed ones add their header to it.
+// routes is the file's routes, which every virtual host whose environment writes no services holds after its refused
+// route: the plain routes in the order written, with the RPC routes, sorted by path, at the place of the rpc entry.
 func (b *builder) routes(in generator.Input) []*yaml.Node {
 	g := in.Gateway
-	// The refusal of a dot segment with a parameter comes first, so no route of the file takes such a path.
-	routes := []*yaml.Node{b.refused("")}
+	var routes []*yaml.Node
 	for _, route := range g.Routes {
 		if route.RPC != nil {
-			for _, r := range in.RPC {
-				limit := requestLimit(r)
-				carried, splices := b.carried(g, r, routeLimit(g, &route))
-				if limit > 0 {
-					refusal := data{"Name": r.Name, "Path": r.Path(), "Metadata": carried["Metadata"],
-						"Question": carried["Question"]}
-					routes = append(routes, b.fill("rpc-route-get.yaml", refusal, splices...),
-						b.fill("rpc-route-query.yaml", refusal, splices...))
-					for _, header := range compressionHeaders {
-						refusal["Header"] = header
-						routes = append(routes, b.fill("rpc-route-compressed.yaml", refusal, splices...))
-					}
-				}
-				routes = append(routes, b.fill("rpc-route.yaml", data{
-					"Name":      r.Name,
-					"Path":      r.Path(),
-					"Metadata":  carried["Metadata"],
-					"Question":  carried["Question"],
-					"Bridge":    g.Envoy.ConnectBridge,
-					"Decorator": decorator(g, r.Name),
-					"Limit":     limit,
-				}, append([]splice{{"action", b.action(g, r.Target, model.GRPC, nil, route.RPC.Retries)}}, splices...)...))
-			}
+			routes = append(routes, b.rpcRoutes(g, &route, in.RPC)...)
 			continue
 		}
 		service := g.Service(route.To.Value)
@@ -396,6 +375,46 @@ func (b *builder) routes(in generator.Input) []*yaml.Node {
 		}, splice{"action", b.action(g, service, model.HTTP, route.Rewrite, route.Retries)}))
 	}
 	return routes
+}
+
+// rpcRoutes is the routes of methods, in their order, each under the settings of the rpc entry. The route of a method
+// with a request limit follows, on its path, the route that refuses a GET (rpc-route-get.yaml), the one that refuses a
+// request whose path carries a query (rpc-route-query.yaml) and the three that refuse a compressed request
+// (rpc-route-compressed.yaml), each carrying the method route's metadata and question (carried). The five are filled
+// from one data value, the method's name, path and what they carry, and the compressed ones add their header to it.
+func (b *builder) rpcRoutes(g *model.Gateway, entry *model.Route, methods []rpc.Route) []*yaml.Node {
+	var routes []*yaml.Node
+	for _, r := range methods {
+		limit := requestLimit(r)
+		carried, splices := b.carried(g, r, routeLimit(g, entry))
+		if limit > 0 {
+			refusal := data{"Name": r.Name, "Path": r.Path(), "Metadata": carried["Metadata"],
+				"Question": carried["Question"]}
+			routes = append(routes, b.fill("rpc-route-get.yaml", refusal, splices...),
+				b.fill("rpc-route-query.yaml", refusal, splices...))
+			for _, header := range compressionHeaders {
+				refusal["Header"] = header
+				routes = append(routes, b.fill("rpc-route-compressed.yaml", refusal, splices...))
+			}
+		}
+		routes = append(routes, b.fill("rpc-route.yaml", data{
+			"Name":      r.Name,
+			"Path":      r.Path(),
+			"Metadata":  carried["Metadata"],
+			"Question":  carried["Question"],
+			"Bridge":    g.Envoy.ConnectBridge,
+			"Decorator": decorator(g, r.Name),
+			"Limit":     limit,
+		}, append([]splice{{"action", b.action(g, r.Target, model.GRPC, nil, entry.RPC.Retries)}}, splices...)...))
+	}
+	return routes
+}
+
+// served is the methods of the services an environment names, in the order of methods.
+func served(methods []rpc.Route, services []model.Text) []rpc.Route {
+	return slices.DeleteFunc(slices.Clone(methods), func(r rpc.Route) bool {
+		return !slices.ContainsFunc(services, func(service model.Text) bool { return service.Value == r.Service })
+	})
 }
 
 // carried is what the route of r and each route that refuses a form of call to r's method carry for the filters before
@@ -423,9 +442,9 @@ func (b *builder) carried(g *model.Gateway, r rpc.Route, bucket data) (data, []s
 // call in the Connect streaming form.
 var compressionHeaders = []string{"grpc-encoding", "content-encoding", "connect-content-encoding"}
 
-// refused is the route that refuses a dot segment with a parameter (route-refused.yaml). With check, the name of an
-// environment's check of an origin no list holds, it turns that check off; with "", it is the route every virtual
-// host without the check holds.
+// refused is the route that refuses a dot segment with a parameter (route-refused.yaml), the first of every virtual
+// host, so no route of the file takes such a path. With check, the name of an environment's check of an origin no list
+// holds, it turns that check off; with "", it is the route every virtual host without the check holds.
 func (b *builder) refused(check string) *yaml.Node {
 	return b.fill("route-refused.yaml", data{"Check": check})
 }
@@ -477,8 +496,10 @@ func (b *builder) action(g *model.Gateway, service *model.Service, protocol mode
 }
 
 // check is the ext_authz filter's data, nil without auth.ask. The read rules have made the auth service a declared
-// service with an http port.
-func check(g *model.Gateway) data {
+// service with an http port. Send holds the headers send names and then those the environments write: one filter
+// serves every environment, and it sends the check only the headers it is told by name.
+func check(in generator.Input) data {
+	g := in.Gateway
 	a := g.Auth
 	if a == nil {
 		return nil
@@ -499,7 +520,7 @@ func check(g *model.Gateway) data {
 		"Enabled":          a.Enabled,
 		"Allow":            a.Allow,
 		"OnlyWithHeader":   a.OnlyWithHeader,
-		"Send":             a.Send,
+		"Send":             generator.WithUncovered(a.Send, generator.WrittenHeaders(in.Origins)),
 		"Accept":           a.Accept,
 		"SendRequest":      a.SendRequest,
 		"ConnectionScheme": connectionScheme,
@@ -528,8 +549,8 @@ func unlistedCheck(environment origins.Environment) string {
 }
 
 // unlistedChecks is the data of the check filter of each environment that writes ask_unlisted, in the environments'
-// order: the service and the path it asks, the question, the time it waits, and what the environment admits without
-// asking, which the check's matcher skips.
+// order: the service and the path it asks, the question, the time it waits, the headers the environment writes, which
+// it is sent, and what the environment admits without asking, which the check's matcher skips.
 func unlistedChecks(in generator.Input, _ data) []data {
 	var copies []data
 	for _, environment := range in.Origins.Environments {
@@ -540,7 +561,7 @@ func unlistedChecks(in generator.Input, _ data) []data {
 		values := asked(in.Gateway, ask.Service.Value, ask.Path)
 		maps.Copy(values, admitted(environment))
 		maps.Copy(values, data{"Name": unlistedCheck(environment), "Question": ask.Question,
-			"Timeout": model.FormatSeconds(model.UnlistedCheckMillis)})
+			"Timeout": model.FormatSeconds(model.UnlistedCheckMillis), "Headers": environment.Headers})
 		copies = append(copies, values)
 	}
 	return copies
@@ -609,6 +630,7 @@ func virtualHost(environment origins.Environment, cors origins.CORS) data {
 		"AllowHeaders":  cors.AllowHeaders,
 		"ExposeHeaders": cors.ExposeHeaders,
 		"MaxAge":        cors.MaxAge,
+		"Headers":       environment.Headers,
 		"Check":         "",
 		"Decision":      "",
 	})

@@ -4,6 +4,7 @@ package format
 import (
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/kitecorp/proxyfile/v2/internal/model"
 )
@@ -51,8 +52,11 @@ type Field struct {
 	// ECMAScript refuses a flag set for the rest of the pattern, such as (?i), and (?P<name>; it reads \A and \z as
 	// letters or refuses them; and \s, \S and a . outside brackets match other characters in it: write Go's \S out as
 	// [^\t\n\f\r ]. [\s\S], every character, is the same in both.
-	Pattern  string
-	Expect   string   // Text, Key, Either: completes "must be ..."
+	Pattern string
+	Expect  string // Text, Key, Either: completes "must be ..."
+	// Except (Key) holds the keys the format refuses although they match Pattern. It is a list and not part of the
+	// pattern, because a pattern could say it only with a lookahead, which Go refuses.
+	Except   []Exception
 	Min, Max int64    // Int; Max 0 is no maximum. int64, not int, so a uint32 limit fits on a 32-bit build too
 	Values   []string // Enum
 	Choices  []Field  // Either: a Text choice, and Map, Dict or List choices
@@ -75,6 +79,16 @@ type Field struct {
 	Place string
 }
 
+// Exception is a key a Dict's writer may not choose, or with a trailing * every key that starts with the text before
+// it. Why is the reason the check's message gives.
+type Exception struct{ Name, Why string }
+
+// covers says whether e refuses key.
+func (e Exception) covers(key string) bool {
+	prefix, isPrefix := strings.CutSuffix(e.Name, "*")
+	return key == e.Name || isPrefix && strings.HasPrefix(key, prefix)
+}
+
 const (
 	serviceNamePattern = `^[a-z][a-z0-9-]*$`
 	serviceNameExpect  = "lower-case letters, digits and -, starting with a letter"
@@ -90,6 +104,21 @@ const (
 	// A header named exactly, for the rules that take no prefix: auth.only_with_header and a tracing tag's header.
 	lowerHeaderPattern = `^[a-z0-9][a-z0-9-]*$`
 	lowerHeaderExpect  = "a lower-case header name"
+	// A header an environment writes. The x- keeps out the headers HTTP, gRPC and a browser give a meaning, such as
+	// host, authorization, origin, content-type and traceparent: a client's copy of a written header is removed in
+	// every environment, so whatever reads such a header would lose it. writtenHeaderExcept holds the x- names in use.
+	writtenHeaderPattern = `^x-[a-z0-9][a-z0-9-]*$`
+	writtenHeaderExpect  = "a lower-case header name that starts with x-"
+	// The value of a header the gateway writes on every request of an environment. Envoy reads a header value it writes
+	// through its substitution formatter, where a % starts a command, so a value holds none. The rest is what a gRPC
+	// call's metadata takes as text (the gRPC over HTTP/2 protocol, ASCII-Value), because the header is written on the
+	// calls too; a space at either end is no part of a header's value (RFC 9110, section 5.5), so a service would not
+	// receive it.
+	headerValuePattern = `^[!-$&-~]([ -$&-~]*[!-$&-~])?$`
+	headerValueExpect  = "one printable ASCII character or more, none of them %, with no space at either end"
+	// An rpc service by its full name, as a method and an environment's services name it.
+	fullServicePattern = `^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$`
+	fullServiceExpect  = "a full service name such as shop.v1.CartService"
 	// A key that names a check: one service name, one space and a path, as auth.ask and an environment's ask_unlisted
 	// write it. The reader splits the value at the space (model.SplitAsk).
 	askPattern = `^[a-z][a-z0-9-]* /[^\t\n\f\r ]*$`
@@ -103,6 +132,16 @@ const (
 	// written to. As a Max, the limit reaches the JSON Schema too, so an editor refuses what the check refuses.
 	largestUint32 = math.MaxUint32
 )
+
+// writtenHeaderExcept holds the x- headers an environment may not write, because Envoy, the gateway, or a load balancer
+// or a tracing provider around it gives each a meaning on every request.
+var writtenHeaderExcept = []Exception{
+	{"x-envoy-*", "Envoy takes instructions from such headers and writes some itself"},
+	{"x-gateway-*", "the gateway writes such headers for its checks"},
+	{"x-forwarded-*", "such headers say how the client reached the gateway"},
+	{"x-amzn-*", "a load balancer and a tracing provider write such headers"},
+	{"x-request-id", "it holds the id that follows a request from service to service"},
+}
 
 // AgentExpect and EndpointExpect are exported because the reader's message for an agent or an endpoint its pattern
 // admits but ParseAgent or ParseEndpoint refuses must be the check's, and the reader's tooLarge cannot walk the
@@ -573,6 +612,23 @@ var (
 		{Name: "question", Doc: "The question sent to the check ask_unlisted names, in x-gateway-question.",
 			Kind: Text, Pattern: routeNamePattern, Expect: routeNameExpect,
 			Rule: "Needs `ask_unlisted`. Without it the check is sent no `x-gateway-question`."},
+		// One gateway may serve two sites with backends of their own: services keeps the hosts of one away from the
+		// services of the other, and headers tells a service and the checks which site a request came to.
+		{Name: "services", Doc: "The rpc services the environment serves, by full name; it serves every route when not written.",
+			Kind: List, Item: &Field{Kind: Text, Pattern: fullServicePattern, Expect: fullServiceExpect},
+			Rule: "Not empty. Each has a method the rpc entry routes. The environment gets the routes of these services' methods " +
+				"and no plain route, so any other path is answered `404`, a gRPC call with HTTP `200` and `grpc-status` 12. " +
+				"nginx and HAProxy refuse the key."},
+		{Name: "headers", Doc: "The request headers the gateway writes on every request a route of the environment takes, over any value the client sent, by header name.",
+			Kind: Dict,
+			Rule: "The service, the auth check and the check `ask_unlisted` names receive them. A header one environment writes is " +
+				"removed from every client's request, its trailers included, in every environment. Not a header " +
+				"`auth.only_with_header`, `auth.accept`, `auth.jwt.claims` or a service's `hash.header` names, nor the one " +
+				"that carries the token. nginx and HAProxy refuse the key.",
+			Key: &Field{Name: "header name", Kind: Text, Pattern: writtenHeaderPattern, Expect: writtenHeaderExpect,
+				Except: writtenHeaderExcept},
+			Item: &Field{Doc: "The value the header has on every request the environment serves.", Kind: Text,
+				Pattern: headerValuePattern, Expect: headerValueExpect}},
 	}
 	// environmentNeeds says, for the schema, that question needs ask_unlisted beside it; the origins reader refuses the
 	// same in its own words.
@@ -609,7 +665,7 @@ var Methods = Field{
 // proxyfile's rpc.methods, so a method is checked by the same rules in both.
 var methodField = Field{Doc: "One RPC method.", Kind: Map, Fields: []Field{
 	{Name: "service", Doc: "The full name of the method's service.", Kind: Text, Required: true,
-		Pattern: `^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$`, Expect: "a full service name such as shop.v1.CartService"},
+		Pattern: fullServicePattern, Expect: fullServiceExpect},
 	{Name: "method", Doc: "The method's name.", Kind: Text, Required: true,
 		Pattern: `^[A-Za-z_][A-Za-z0-9_]*$`, Expect: "a method name such as AddItem"},
 	{Name: "action", Doc: "The action the check is told for this method.", Kind: Text,

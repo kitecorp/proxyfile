@@ -571,7 +571,7 @@ func TestAuthSwitchLine(t *testing.T) {
 		off = "default_value: {numerator: 0, denominator: HUNDRED}"
 	)
 	// By example: how often the line reads on, and how often off.
-	want := map[string][2]int{"full": {1, 0}, "tracing": {1, 0}, "partial": {0, 1}, "portable": {1, 0}}
+	want := map[string][2]int{"full": {1, 0}, "tracing": {1, 0}, "partial": {0, 1}, "portable": {1, 0}, "sites": {1, 0}}
 	for _, form := range testsupport.ExampleForms {
 		t.Run(form.Dir, func(t *testing.T) {
 			files, problems := render(requestFor(t, form.Dir, "envoy.yaml"))

@@ -1,0 +1,5 @@
+examples/sites/hocon/Proxyfile: origins.partner.headers: "origins.<environment name>.headers" is refused by --target haproxy: not written by this version's HAProxy generator; leave headers out, or render it for envoy
+examples/sites/hocon/Proxyfile: origins.partner.headers.x-site: "origins.<environment name>.headers.<header name>" is refused by --target haproxy: not written by this version's HAProxy generator; leave headers out, or render it for envoy
+examples/sites/hocon/Proxyfile: origins.partner.services: "origins.<environment name>.services" is refused by --target haproxy: not written by this version's HAProxy generator; give the environment a file and a gateway of its own, or render it for envoy
+examples/sites/hocon/Proxyfile: origins.shop.headers: "origins.<environment name>.headers" is refused by --target haproxy: not written by this version's HAProxy generator; leave headers out, or render it for envoy
+examples/sites/hocon/Proxyfile: origins.shop.headers.x-site: "origins.<environment name>.headers.<header name>" is refused by --target haproxy: not written by this version's HAProxy generator; leave headers out, or render it for envoy

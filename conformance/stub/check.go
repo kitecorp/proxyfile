@@ -50,6 +50,11 @@ func (b *backend) check(w http.ResponseWriter, r *http.Request) {
 		// A client's HTTP2-Settings, which only a send that covers it lets reach the check.
 		allowed(w, fmt.Sprintf("http2-settings=%s", r.Header.Get("http2-settings")))
 		w.WriteHeader(http.StatusOK)
+	case "report-site":
+		// The x-site an environment writes (origins.<environment name>.headers), each line of it, so a client's own beside
+		// the environment's shows.
+		allowed(w, "site="+strings.Join(r.Header.Values("x-site"), ","))
+		w.WriteHeader(http.StatusOK)
 	case "allow-empty":
 		// An allowing answer with no header: the service must receive none of an earlier answer's.
 		w.WriteHeader(http.StatusOK)
@@ -134,8 +139,15 @@ func (b *backend) check(w http.ResponseWriter, r *http.Request) {
 // after 200 ms, a fixed sleep well under that 1 s, so the proxy waits for the answer and admits the origin: the rows of
 // a method's request limit on request-limit.yaml show what a request within and over the limit gets while the proxy
 // waits for this check.
+//
+// https://site.acme.example is admitted only when the check is sent x-site: shop and no other x-site, the header the
+// shop environment of environment-services.yaml writes, so a row from it is served only when the origin check received
+// the environment's value and not the client's.
 func originCheck(w http.ResponseWriter, r *http.Request, hang time.Duration) {
 	switch origin := r.Header.Get("origin"); {
+	case origin == "https://site.acme.example" && r.Header.Get("x-gateway-question") == "browser-origin" &&
+		strings.Join(r.Header.Values("x-site"), ",") == "shop" && r.Header.Values("authorization") == nil:
+		w.WriteHeader(http.StatusOK)
 	case origin == "https://slow.acme.example" && r.Header.Get("x-gateway-question") == "browser-origin" &&
 		r.Header.Values("authorization") == nil:
 		time.Sleep(200 * time.Millisecond)

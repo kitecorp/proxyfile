@@ -4,10 +4,12 @@
 
 How routes are matched:
 
-- The routes are tried in the order written, and the first that matches wins. Every environment gets the same list. Put
-  a `prefix: /` route last, because it matches every path. The generated file's first route, before every route written
-  here, answers `400` to a path that still holds `/.;`, `/..;`, `/.%3B` or `/..%3B` (the hex in either case) after
-  normalisation ([Defaults](defaults.md)).
+- The routes are tried in the order written, and the first that matches wins. Every environment gets the same list, but
+  one that writes `services`, which gets only the RPC routes of the services it names, no plain route, and answers `404`
+  to any other path, or HTTP `200` with `grpc-status: 12` to a gRPC call ([An environment that serves only some
+  services](origins.md#an-environment-that-serves-only-some-services)). Put a `prefix: /` route last, because it matches
+  every path. The generated file's first route, before every route written here, answers `400` to a path that still
+  holds `/.;`, `/..;`, `/.%3B` or `/..%3B` (the hex in either case) after normalisation ([Defaults](defaults.md)).
 - Write exactly one of `prefix`, `path` and `pattern` on each route.
 - A route matches the request's path after the proxy normalises it: dot segments resolved, repeated slashes merged,
   `%2F` and a backslash read as `/`, and an escaped letter written out (`%61` as `a`). The service receives that path:
