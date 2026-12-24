@@ -47,13 +47,17 @@ typed_config:
           headers_to_add: [{key: x-gateway-question, value: {{q .}}}]
 {{- end}}
       shadow_mode: true
-      # The Origin is what the check decides on. HTTP mode also always sends the Host, the method and the path above,
+      # The Origin is what the check decides on, and the headers the environment writes (virtual-host.yaml) say which
+      # environment asks. HTTP mode also always sends the Host, the method and the path above,
       # and the client's Authorization, which disallowed_headers keeps from the check: it is asked about an origin, not
       # a user (check_request_utils.cc, toRequestMatchers; disallowed_headers overrides allowed_headers,
       # ext_authz.proto).
       allowed_headers:
         patterns:
         - exact: origin
+{{- range .Headers}}
+        - exact: {{q .Name}}
+{{- end}}
       disallowed_headers:
         patterns:
         - exact: authorization

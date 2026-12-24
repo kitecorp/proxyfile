@@ -6,22 +6,23 @@ names, the forms of sizes, times and percentages, the rules that compare keys wi
 [what 2.2 changes for a 2.1 file](#from-21-to-22).
 
 `examples/full/yaml/proxyfile.yaml` holds every key a proxyfile can have, with invented values, except `rpc.proto`,
-`envoy.tracing`, the `xray` provider, `hash.client`, an environment's `ask_unlisted` and `question`, and the `nginx`
-and `haproxy` blocks, which take no key in this version. Other examples write the first four and what the full example
-writes one way only: `examples/partial/proto-methods` writes `rpc.proto`; `examples/tracing` the `xray` provider at
-`tracing` and, in `envoy-tracing/`, at `envoy.tracing`, where it gives the same `envoy.yaml`; `examples/balanced` and
-`examples/dns` the other ways to give a service its backends, `hash.client` among them; `examples/otel` a tracing
-endpoint by name; and `examples/jwt` a keys file and a route without the token check. `examples/partial` gives its
-methods three ways, each in a folder of its own: `yaml/proxyfile.yaml` with `--rpc-methods ../methods.json`, `hocon/Proxyfile` through
+`envoy.tracing`, the `xray` provider, `hash.client`, an environment's `ask_unlisted`, `question`, `services` and
+`headers`, and the `nginx` and `haproxy` blocks, which take no key in this version. Other examples write the first four
+and what the full example writes one way only: `examples/partial/proto-methods` writes `rpc.proto`; `examples/tracing`
+the `xray` provider at `tracing` and, in `envoy-tracing/`, at `envoy.tracing`, where it gives the same `envoy.yaml`;
+`examples/balanced` and `examples/dns` the other ways to give a service its backends, `hash.client` among them;
+`examples/otel` a tracing endpoint by name; and `examples/jwt` a keys file and a route without the token check.
+`examples/sites` writes an environment's `services` and `headers`. `examples/partial` gives its methods three ways, each
+in a folder of its own: `yaml/proxyfile.yaml` with `--rpc-methods ../methods.json`, `hocon/Proxyfile` through
 `include required("../rpc-methods.conf")`, and `proto-methods/Proxyfile` through `rpc.proto` and the `.proto` files
 under `proto/`. `examples/grpc/yaml/proxyfile.yaml` turns `envoy.connect_bridge` off. The conformance battery's
-[`unlisted-origins.yaml`](../conformance/testdata/unlisted-origins.yaml) writes `ask_unlisted` and `question`
-([An origin no list holds](origins.md#an-origin-no-list-holds)). Only `listen`, `services`, `origins` and `routes` are
+[`unlisted-origins.yaml`](../conformance/testdata/unlisted-origins.yaml) writes `ask_unlisted` and `question` ([An
+origin no list holds](origins.md#an-origin-no-list-holds)). Only `listen`, `services`, `origins` and `routes` are
 required. The rest is left out when you do not need it.
 
 ```yaml
 # yaml-language-server: $schema=../../../schema/proxyfile.schema.json
-# Every key but rpc.proto, envoy.tracing, the xray provider, hash.client, origins.<environment name>.ask_unlisted and question, nginx and haproxy, with invented values.
+# Every key but rpc.proto, envoy.tracing, the xray provider, hash.client, origins.<environment name>.ask_unlisted, question, services and headers, nginx and haproxy, with invented values.
 listen: 10000
 admin: 9901
 tls:
@@ -155,6 +156,9 @@ HOCON:
 - `auth.jwt.ca` needs a URL in `auth.jwt.keys`. A header of `auth.jwt.claims` is not one that `auth.send` or
   `auth.accept` names. `auth.jwt.header` is not `cookie`, and the header that carries the token is neither a header of
   `auth.jwt.claims` nor one a `remove_from_clients` entry covers.
+- Each service an environment's `services` names has a method the rpc entry routes. A header of an environment's
+  `headers` is not one that `auth.only_with_header`, `auth.accept`, `auth.jwt.claims` or a service's `hash.header`
+  names, nor the header that carries the token.
 - `auth: off` on a route needs an `auth` key.
 - `cors` is not written when `origins` names a file, because the generator takes the CORS settings from that file and
   would ignore this key.
@@ -285,3 +289,12 @@ renders it, for each target, and so does its RPC table.
 2.5 adds one key, `routes[].max_request_bytes`: the largest request body a plain route passes to its service
 ([A route's request limit](limits.md#a-routes-request-limit)). `--target nginx` and `--target haproxy` refuse a file
 that sets it, naming the key where it is written; leave it out, or render the file for Envoy.
+
+## After 2.5.0
+
+Two keys of an environment are new, in the proxyfile and in an origins file: `services`, the rpc services the
+environment serves instead of every route ([An environment that serves only some
+services](origins.md#an-environment-that-serves-only-some-services)), and `headers`, the headers the gateway writes on
+its requests ([Headers an environment writes](origins.md#headers-an-environment-writes)). A file that writes neither
+renders byte for byte as 2.5.0 renders it, for each target, and so does its RPC table. `--target nginx` and
+`--target haproxy` refuse a file that writes one, naming the key where it is written.

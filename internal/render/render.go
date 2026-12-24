@@ -154,6 +154,10 @@ func Read(req Request) (*Run, []model.Problem) {
 		all = append(all, model.Problem{Pos: entry.Pos,
 			Message: "the routes have an rpc entry, so rpc.methods, rpc.proto or --rpc-methods must list the RPC methods"})
 	}
+	// The names in an environment's services are read against the methods, so only once those are read without a problem.
+	if all == nil {
+		all = unroutedServices(file, routes)
+	}
 	if all != nil {
 		model.SortProblems(all)
 		return nil, all
@@ -161,6 +165,20 @@ func Read(req Request) (*Run, []model.Problem) {
 	return &Run{req: req, generate: chosen.Generate, input: generator.Input{Gateway: g, Origins: file, RPC: routes},
 		inputPaths: inputPaths,
 		hasMethods: proxyfile.MethodsKey != nil || proxyfile.Proto != nil || req.RPCMethods != ""}, nil
+}
+
+// unroutedServices refuses each service an environment names in services that no routed method has: a name mistyped
+// there would leave the environment without the service's routes, and its callers with 404.
+func unroutedServices(file *origins.File, routes []rpc.Route) []model.Problem {
+	var problems model.Problems
+	for _, environment := range file.Environments {
+		for _, service := range environment.Services {
+			if !slices.ContainsFunc(routes, func(r rpc.Route) bool { return r.Service == service.Value }) {
+				problems.Add(service.Pos, "environment %q: no routed method has the service %q", environment.Name, service.Value)
+			}
+		}
+	}
+	return problems.Sorted()
 }
 
 // Inputs returns the path of every file the run read: the proxyfile, the files its includes name, the origins file

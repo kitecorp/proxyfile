@@ -163,6 +163,11 @@ func (c *checker) dict(f Field, n *tree.Node) {
 		if !pattern(f.Key.Pattern).MatchString(entry.Key) {
 			c.Add(entry.KeyPos, "the %s %q must be %s", f.Key.Name, entry.Key, f.Key.Expect)
 		}
+		for _, e := range f.Key.Except {
+			if e.covers(entry.Key) {
+				c.Add(entry.KeyPos, "the %s %q must not be %s: %s", f.Key.Name, entry.Key, e.Name, e.Why)
+			}
+		}
 		c.value(*f.Item, entry.Value, strconv.Quote(entry.Key))
 	}
 }

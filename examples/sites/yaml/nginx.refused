@@ -1,0 +1,5 @@
+examples/sites/yaml/proxyfile.yaml:13:5: "origins.<environment name>.headers" is refused by --target nginx: not written by this version's nginx generator; leave headers out, or render it for envoy
+examples/sites/yaml/proxyfile.yaml:13:15: "origins.<environment name>.headers.<header name>" is refused by --target nginx: not written by this version's nginx generator; leave headers out, or render it for envoy
+examples/sites/yaml/proxyfile.yaml:16:5: "origins.<environment name>.services" is refused by --target nginx: not written by this version's nginx generator; give the environment a file and a gateway of its own, or render it for envoy
+examples/sites/yaml/proxyfile.yaml:17:5: "origins.<environment name>.headers" is refused by --target nginx: not written by this version's nginx generator; leave headers out, or render it for envoy
+examples/sites/yaml/proxyfile.yaml:17:15: "origins.<environment name>.headers.<header name>" is refused by --target nginx: not written by this version's nginx generator; leave headers out, or render it for envoy

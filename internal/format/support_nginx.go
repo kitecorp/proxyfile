@@ -34,6 +34,9 @@ var (
 	// by a map before its locations, and this version's script asks no check before that decision.
 	nginxNoUnlistedCheck = Support{Level: Refused,
 		Note: "not written by this version's nginx generator; list the origin in origins or patterns, or render it for envoy"}
+	// nginxNoWrittenHeaders is the declaration of an environment's headers and of each header in it.
+	nginxNoWrittenHeaders = Support{Level: Refused,
+		Note: "not written by this version's nginx generator; leave headers out, or render it for envoy"}
 	// The official images hold one tracer, ngx_otel_module, in the images tagged -otel, which exports OTLP alone (the
 	// modules folder of nginx 1.31.8-otel holds no other).
 	nginxNoXRay = Support{Level: Refused,
@@ -562,6 +565,11 @@ var nginxTarget = Target{Name: "nginx", Title: "nginx", Keys: map[string]Support
 		Note: "an Origin holding a comma is answered 403, where the Envoy output can match two Origin lines joined with a comma; an Origin longer than 8,192 bytes is not matched against the patterns, so one a pattern would take is refused"},
 	"origins.<environment name>.ask_unlisted": nginxNoUnlistedCheck,
 	"origins.<environment name>.question":     nginxNoUnlistedCheck,
+	// Left out, the key would give the environment every route, so the note names a gateway of its own instead.
+	"origins.<environment name>.services": {Level: Refused,
+		Note: "not written by this version's nginx generator; give the environment a file and a gateway of its own, or render it for envoy"},
+	"origins.<environment name>.headers":               nginxNoWrittenHeaders,
+	"origins.<environment name>.headers.<header name>": nginxNoWrittenHeaders,
 
 	"routes":       {Level: Supported},
 	"routes[].rpc": {Level: Supported},

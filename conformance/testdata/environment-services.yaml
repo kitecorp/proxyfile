@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=../../schema/proxyfile.schema.json
+# The conformance battery's file for an environment that serves only some services (origins.<environment name>.services)
+# and one that writes headers on its requests (origins.<environment name>.headers), on three environments with one list
+# of routes. partner, api.example.org, serves the methods of example.accounts.v1.ProfileService alone and writes
+# x-site: partner; shop, shop.example.com, serves every route and writes x-site: shop; local writes neither key, so a
+# client's own x-site must be gone there and nothing put in its place. The auth check, asked of a request with an
+# authorization header, and the stub's origin check, which partner and shop put a browser origin to, tell the rows what
+# x-site each received. It runs the scenario of an environment's services and headers alone, and only Envoy's entry runs
+# it: the nginx and HAProxy generators refuse both keys. It writes no tls, so the battery's clients reach it in plain HTTP.
+listen: 10000
+admin: 9901
+services:
+  shop:
+    http: 8080
+    grpc: 8081
+    addresses: ["10.0.1.11", "10.0.1.12"]
+  accounts: {http: 7070}
+auth:
+  ask: accounts /auth/check
+  timeout: 1500ms
+  enabled: true
+  when_unavailable: deny
+  only_with_header: authorization
+  accept: [x-user-check]
+origins:
+  partner:
+    hosts: [api.example.org]
+    ask_unlisted: accounts /auth/origin
+    question: browser-origin
+    services: [example.accounts.v1.ProfileService]
+    headers: {x-site: partner}
+  shop:
+    hosts: [shop.example.com]
+    ask_unlisted: accounts /auth/origin
+    question: browser-origin
+    headers: {x-site: shop}
+  local:
+    hosts: [127.0.0.1, localhost]
+routes:
+  - rpc: {to: {"*": shop}}
+  - {name: shop, prefix: /, to: shop}
+rpc:
+  methods:
+    - {service: example.accounts.v1.ProfileService, method: GetProfile}
+    - {service: example.shop.v1.CartService, method: AddItem}

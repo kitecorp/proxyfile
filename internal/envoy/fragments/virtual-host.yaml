@@ -6,6 +6,16 @@
 # An environment that writes ask_unlisted adds three things here, each written once for the environment: the entry that
 # turns its check on (filter-unlisted-origin.yaml), an RBAC policy that admits an origin that check admitted, and a
 # CORS matcher that holds such an origin. Without the key the virtual host is written as before it.
+#
+# An environment that writes headers adds the header mutation filter's entry below, which writes each header on every
+# request a route of the virtual host takes. It is that filter's entry, not the virtual host's request_headers_to_add,
+# because the router applies request_headers_to_add after every filter, too late for the checks, while the header
+# mutation runs before both (filter-header-mutation.yaml). The filter applies a route's entry and then its virtual
+# host's, so an RPC route's question is written beside these headers, and on one name the virtual host's value stays
+# (measured on Envoy 1.40.2), which is why the format refuses a header with a question header's name. Each client's copy
+# is gone before a route is picked (listener.yaml), and its trailers of that name before the service
+# (filter-header-mutation.yaml). The format refuses a value with a %, which the filter would read as the start of a
+# substitution.
 name: {{q .Name}}
 domains: [{{range $i, $host := .Hosts}}{{if $i}}, {{end}}{{q $host}}{{end}}]
 typed_per_filter_config:
@@ -84,5 +94,14 @@ typed_per_filter_config:
   # The environment's check, which the listener's list writes as disabled, runs on every route of the virtual host but
   # the refused one, which turns it off again (route-refused.yaml).
   {{q .}}: {"@type": type.googleapis.com/envoy.config.route.v3.FilterConfig, config: {}}
+{{- end}}
+{{- with .Headers}}
+  envoy.filters.http.header_mutation:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute
+    mutations:
+      request_mutations:
+{{- range .}}
+      - append: {header: {key: {{q .Name}}, value: {{q .Value}}}, append_action: OVERWRITE_IF_EXISTS_OR_ADD}
+{{- end}}
 {{- end}}
 routes: $routes

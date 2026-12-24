@@ -31,9 +31,10 @@ relay ([nginx](nginx.md#what-the-check-is-sent)), and with the haproxy target th
 ([HAProxy](haproxy.md#what-the-check-is-sent)). How the check works:
 
 - The check gets a request to the path of `ask`, never the client's path or query, because paths can carry links and
-  tokens; only `send_request` tells it the client's path, in a header ([below](#what-the-check-is-told)). The headers
-  it gets are the ones `send` names and the route's question below. HTTP mode adds the client's `Host`, the request's
-  method, `Authorization` and `Content-Length: 0`, whatever `send` says, and Envoy's own client adds
+  tokens; only `send_request` tells it the client's path, in a header ([below](#what-the-check-is-told)). The headers it
+  gets are the ones `send` names, the ones the request's environment writes ([Headers an environment
+  writes](origins.md#headers-an-environment-writes)) and the route's question below. HTTP mode adds the client's `Host`,
+  the request's method, `Authorization` and `Content-Length: 0`, whatever `send` says, and Envoy's own client adds
   `x-envoy-internal: true` and `x-envoy-expected-rq-timeout-ms`, the deadline in milliseconds (measured on Envoy
   1.40.2), and the scripts of the nginx and haproxy targets send the same two.
 - Envoy sends the check well-formed UTF-8 in a header value as the client sent it, and writes a `!` for each other byte
@@ -141,17 +142,16 @@ one path of a service that holds more is matched with `path`, not `prefix`.
 ## The check of an origin no list holds
 
 An environment of `origins` may put a browser origin its lists and its own origin do not admit to a check of its own,
-`ask_unlisted`, written as `ask` is, with the question `question`
-([An origin no list holds](origins.md#an-origin-no-list-holds)). That check is asked before CORS and before this one,
-in HTTP mode as this one is, at its own path, with the `Origin` and the question in `x-gateway-question`; it is never
-sent the client's `Authorization`, and `send`, `accept`, `send_request` and `when_unavailable` do not apply to it. Its
-`200` admits the origin, and the request then goes through this check as a request from a listed origin does: a
-denial of this check reaches the client with the origin's `Access-Control-Allow-Origin`, but for an admitted `null`,
-which gets none. Any other answer, a `5xx`
-among them, and no answer within `1s`, refuse the origin with the `403` a foreign origin gets, before this check is
-asked. A route with `auth: off` turns this check off, not the origin's. The envoy target writes it once for the
-environment, whatever its number of routes; the nginx and haproxy targets refuse the key
-([Portability](portability.md)).
+`ask_unlisted`, written as `ask` is, with the question `question` ([An origin no list
+holds](origins.md#an-origin-no-list-holds)). That check is asked before CORS and before this one, in HTTP mode as this
+one is, at its own path, with the `Origin`, the question in `x-gateway-question` and the headers the environment writes;
+it is never sent the client's `Authorization`, and `send`, `accept`, `send_request` and `when_unavailable` do not apply
+to it. Its `200` admits the origin, and the request then goes through this check as a request from a listed origin does:
+a denial of this check reaches the client with the origin's `Access-Control-Allow-Origin`, but for an admitted `null`,
+which gets none. Any other answer, a `5xx` among them, and no answer within `1s`, refuse the origin with the `403` a
+foreign origin gets, before this check is asked. A route with `auth: off` turns this check off, not the origin's. The
+envoy target writes it once for the environment, whatever its number of routes; the nginx and haproxy targets refuse the
+key ([Portability](portability.md)).
 
 ## Recipes
 

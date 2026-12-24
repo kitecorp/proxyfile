@@ -3,6 +3,8 @@ package format
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strings"
 )
 
 // Schema writes spec as a JSON Schema (draft 2020-12), so an editor checks a file with the keys, kinds and patterns
@@ -68,7 +70,11 @@ func schemaOf(f Field) (map[string]any, error) {
 			return nil, err
 		}
 		s["type"] = "object"
-		s["propertyNames"] = map[string]any{"pattern": f.Key.Pattern}
+		names := map[string]any{"pattern": f.Key.Pattern}
+		if len(f.Key.Except) > 0 {
+			names["not"] = map[string]any{"pattern": exceptPattern(f.Key.Except)}
+		}
+		s["propertyNames"] = names
 		s["additionalProperties"] = value
 	case List:
 		item, err := schemaOf(*f.Item)
@@ -107,6 +113,19 @@ func schemaOf(f Field) (map[string]any, error) {
 		return nil, fmt.Errorf("the key %q has kind %d, which has no JSON Schema form", f.Name, f.Kind)
 	}
 	return s, nil
+}
+
+// exceptPattern is a pattern that matches each key except refuses and no other.
+func exceptPattern(except []Exception) string {
+	names := make([]string, len(except))
+	for i, e := range except {
+		prefix, isPrefix := strings.CutSuffix(e.Name, "*")
+		names[i] = regexp.QuoteMeta(prefix)
+		if !isPrefix {
+			names[i] += "$"
+		}
+	}
+	return "^(" + strings.Join(names, "|") + ")"
 }
 
 // requiredEach returns one schema for each key, each requiring that key: as oneOf, exactly one of the keys is written,

@@ -193,7 +193,8 @@ type echo struct {
 	// UTF-8, which JSON writes as U+FFFD, so the battery reads the bytes the service received.
 	HeaderBytes map[string]string `json:"headerbytes,omitempty"`
 	// Body is the request body as read, on a plain HTTP request; Trailers holds the request's trailers as Headers holds
-	// its headers, read once the body has ended, including those no Trailer header declared.
+	// its headers, read once the body has ended. Over HTTP/1.1 it holds those no Trailer header declared too; over HTTP/2
+	// Go's server drops an undeclared one, so a row that wants none there declares the trailer it sends.
 	Body     string            `json:"body,omitempty"`
 	Trailers map[string]string `json:"trailers,omitempty"`
 	// Pad is as many bytes as the request's x-stub-pad asks for, so a scenario gets an answer of that size: HAProxy
@@ -224,6 +225,10 @@ func (b *backend) describe(r *http.Request, attempt int) echo {
 	}
 	var trailers map[string]string
 	for name, values := range r.Trailer {
+		// Go keeps the name of a declared trailer that never arrived, with no value.
+		if len(values) == 0 {
+			continue
+		}
 		if trailers == nil {
 			trailers = map[string]string{}
 		}

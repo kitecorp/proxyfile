@@ -92,8 +92,9 @@ var QuestionHeaders = []model.Header{{Name: "x-gateway-action"}, {Name: "x-gatew
 // the order written, then, with auth.ask, the question headers and each accept name, then, with auth.jwt, each claims
 // header, each that no entry before it covers. Only the gateway, the check and the token set those headers, so a
 // client's copy is removed whether or not remove_from_clients lists it. A covered header adds nothing, so a file whose
-// remove_from_clients covers them all gets no entry from here.
-func RemovedFromClients(g *model.Gateway) []model.Header {
+// remove_from_clients covers them all gets no entry from here. Last come written, the headers the environments write
+// (WrittenHeaders), by the same rule; only the Envoy output gives any, because the other targets refuse the key.
+func RemovedFromClients(g *model.Gateway, written ...model.Header) []model.Header {
 	var set []model.Header
 	if g.Auth != nil {
 		set = slices.Concat(QuestionHeaders, g.Auth.Accept)
@@ -103,13 +104,32 @@ func RemovedFromClients(g *model.Gateway) []model.Header {
 			set = append(set, model.Header{Name: claim.Header})
 		}
 	}
-	removed := slices.Clone(g.RemoveFromClients)
-	for _, header := range set {
-		if !slices.ContainsFunc(removed, func(entry model.Header) bool { return entry.Covers(header) }) {
-			removed = append(removed, header)
+	return WithUncovered(g.RemoveFromClients, slices.Concat(set, written))
+}
+
+// WithUncovered returns list with each of headers after it that no entry before that header covers, so a header list
+// names no header twice.
+func WithUncovered(list, headers []model.Header) []model.Header {
+	all := slices.Clone(list)
+	for _, header := range headers {
+		if !slices.ContainsFunc(all, func(entry model.Header) bool { return entry.Covers(header) }) {
+			all = append(all, header)
 		}
 	}
-	return removed
+	return all
+}
+
+// WrittenHeaders are the headers any environment writes on its requests, each once, in the order written. A client's
+// copy of each is removed in every environment, one that does not write it included, so a service and a check can trust
+// the header wherever it comes from.
+func WrittenHeaders(file *origins.File) []model.Header {
+	var list []model.Header
+	for _, environment := range file.Environments {
+		for _, header := range environment.Headers {
+			list = append(list, model.Header{Name: header.Name})
+		}
+	}
+	return WithUncovered(nil, list)
 }
 
 // UncheckedMark is the header a request carries to the service when the check did not answer and auth.when_unavailable

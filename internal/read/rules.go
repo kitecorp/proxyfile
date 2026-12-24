@@ -141,16 +141,58 @@ func (r *rules) route(route *model.Route, earlier []*model.Route) {
 }
 
 // OriginChecks refuses an environment's ask_unlisted that names a service that is not declared or has no http port,
-// as auth.ask is refused. It reads the origins apart from the proxyfile, because an origins file holds them when
-// "origins" names one, and render.Read reads that file after the proxyfile.
+// as auth.ask is refused, and a header of an environment that another key gives a meaning. It reads the origins apart
+// from the proxyfile, because an origins file holds them when "origins" names one, and render.Read reads that file
+// after the proxyfile.
 func OriginChecks(g *model.Gateway, file *origins.File) []model.Problem {
 	r := rules{g: g}
 	for _, environment := range file.Environments {
 		if check := environment.AskUnlisted; check != nil {
 			r.service(fmt.Sprintf("environment %q:", environment.Name), check.Service, model.HTTP)
 		}
+		r.headers(environment)
 	}
 	return r.Sorted()
+}
+
+// headers refuses a header an environment writes that the proxyfile gives another meaning. A client's copy of a written
+// header is removed in every environment, so the token of auth.jwt would never arrive, and the auth check, asked only
+// of a request with the header auth.only_with_header names, would be asked in no environment but the ones that write
+// it. A check's answer and a token's claims are set after the environment's headers, over them. A service whose
+// hash.header is written would hash one value for each environment, and send all its requests to one backend. The names
+// that have a meaning in every gateway, the question headers among them, are the format's to refuse
+// (format.writtenHeaderExcept).
+func (r *rules) headers(environment origins.Environment) {
+	type taken struct {
+		headers []model.Header
+		as      string // completes `headers: "<name>" is ...`
+	}
+	var all []taken
+	if r.g.Auth != nil {
+		all = append(all, taken{[]model.Header{{Name: r.g.Auth.OnlyWithHeader}}, "the header auth.only_with_header names"},
+			taken{r.g.Auth.Accept, "a header auth.accept names"})
+	}
+	if r.g.JWT != nil {
+		var claims []model.Header
+		for _, claim := range r.g.JWT.Claims {
+			claims = append(claims, model.Header{Name: claim.Header})
+		}
+		all = append(all, taken{claims, "a header auth.jwt.claims names"},
+			taken{[]model.Header{{Name: r.g.JWT.Header}}, "the header that carries the token of auth.jwt"})
+	}
+	for _, service := range r.g.Services {
+		if service.Hash != nil {
+			all = append(all, taken{[]model.Header{{Name: service.Hash.Header}},
+				fmt.Sprintf("the header services.%s.hash.header names", service.Name)})
+		}
+	}
+	for _, header := range environment.Headers {
+		for _, t := range all {
+			if slices.ContainsFunc(t.headers, func(e model.Header) bool { return e.Covers(model.Header{Name: header.Name}) }) {
+				r.Add(header.Pos, "environment %q: headers: %q is %s", environment.Name, header.Name, t.as)
+			}
+		}
+	}
 }
 
 // service reports a reference to a service that is not declared, or that has no port for the protocol the

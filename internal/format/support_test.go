@@ -39,7 +39,7 @@ func TestCoreKeys(t *testing.T) {
 		name      string
 		got, want any
 	}{
-		{name: "the count", got: len(full), want: 133},
+		{name: "the count", got: len(full), want: 136},
 		{name: "the first", got: first, want: "listen"},
 		{name: "the last", got: last, want: "tracing.path_in_url"},
 		{name: "a key of a Dict's value", got: slices.Contains(full, "services.<service name>.http"), want: true},
@@ -956,6 +956,10 @@ func TestHAProxyWrites(t *testing.T) {
 	wantRefused := map[string][]string{
 		"not written by this version's HAProxy generator; list the origin in origins or patterns, or render it for envoy": {
 			"origins.<environment name>.ask_unlisted", "origins.<environment name>.question"},
+		"not written by this version's HAProxy generator; give the environment a file and a gateway of its own, or render it for envoy": {
+			"origins.<environment name>.services"},
+		"not written by this version's HAProxy generator; leave headers out, or render it for envoy": {
+			"origins.<environment name>.headers", "origins.<environment name>.headers.<header name>"},
 		"with retry-on at HAProxy's default, a gRPC call whose connection to the service failed was not sent again, and the wider retry-on that sends it also sends again a request a service may have read; leave retries out of the rpc entry, or render it for envoy": {
 			"routes[].rpc.retries"},
 		"not written by this version's HAProxy generator; leave max_request_bytes out, or render it for envoy": {
