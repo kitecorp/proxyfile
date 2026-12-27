@@ -93,9 +93,17 @@ seconds.
 - With `by: client`, the default, each client has a bucket of its own, by the address
   [`client_address`](listener.md#the-clients-address) names. With `forwarded`, a client that reaches the gateway
   directly writes its own `X-Forwarded-For`, and so chooses its own bucket; a gateway on plain HTTP that faces its
-  clients writes `client_address: connection`. Envoy keeps the buckets of 65,536 clients for each limited route; when
-  more clients than that use the route, the one not seen for longest loses its bucket and starts again with a full one.
-  `by: all` counts every client together.
+  clients writes `client_address: connection`. `by: all` counts every client together.
+- The Envoy output remembers as many clients for each limited route as
+  [`envoy.rate_limit_clients`](envoy.md#envoyrate_limit_clients) says, 65,536 when it is not written. When more clients
+  than that use the route, the client seen longest ago is forgotten and starts again with a full bucket. Remembered
+  clients take heap: measured on Envoy 1.40.2, one took about 680 bytes with an IPv4 address and about 740 with an IPv6
+  one (60,000 clients, one request each), so a full table of 65,536 IPv6 clients took 45 MiB for one route, and
+  34,465 clients more added nothing to speak of. With the key at 1,000, the same 60,000 clients took 0.8 MiB. A client
+  not seen for as long as its bucket takes to refill, `(requests + burst) / requests` times `per`, loses nothing by
+  being forgotten, so the key must be well above the number of clients one route sees in that time. Too low, a sender
+  that takes turns between more addresses than the key is not limited at all; too high for `envoy.heap`, a sender with
+  many addresses can fill the heap, after which the gateway refuses every request.
 - What `by: client` counts as one client depends on the proxy. The Envoy and HAProxy outputs count an IPv4 client by its
   address and an IPv6 client by its /64 network, which one client usually holds whole, so an IPv6 client that changes
   its address inside its network keeps its bucket; HAProxy counts an address in `::/96`, such as `::203.0.113.7`, by the

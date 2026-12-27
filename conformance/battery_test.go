@@ -38,20 +38,21 @@ import (
 // go test -tags conformance -count=1 -timeout 30m ./conformance/...
 func TestBattery(t *testing.T) {
 	// No unit test checks the battery's own rows, because the battery is the test, so it checks them here, before any
-	// container starts: each row names core keys of the format, the keys a target's declaration speaks of; each
-	// literal sits on a file the row runs on, each target's own literal names a row its target declares partial and
-	// sits on a file of the target's entries the row runs on, and each row runs on a file of an Envoy entry, where its
-	// literals were measured (rowProblems); every key Envoy's rows exercise is exercised on the files of each version's
-	// entries or refused by its target (coverage); every row that runs on an Envoy entry's file runs on one of the files
-	// of each version's entries or names a key its target refuses (rowCoverage), the entries of one target and version
-	// judged together (versions); each count of rows docs/conformance.md gives is the rows the entries run
-	// (pageCountProblems); and each entry's target has a declaration and a generator (in its subtest).
+	// container starts: each row names core keys of the format, the keys a target's declaration speaks of, or keys of a
+	// proxy's own block (blockOf); each literal sits on a file the row runs on, each target's own literal names a row
+	// its target declares partial and sits on a file of the target's entries the row runs on, and each row runs on a
+	// file of an Envoy entry, where its literals were measured (rowProblems); every key Envoy's rows exercise is
+	// exercised on the files of each version's entries or refused by its target (coverage); every row that runs on an
+	// Envoy entry's file runs on one of the files of each version's entries or names a key its target refuses
+	// (rowCoverage), the entries of one target and version judged together (versions); each count of rows
+	// docs/conformance.md gives is the rows the entries run (pageCountProblems); and each entry's target has a
+	// declaration and a generator (in its subtest).
 	keys := format.CoreKeys(format.Proxyfile)
 	for _, s := range scenarios {
 		for _, e := range s.exchanges {
 			for _, key := range e.keys {
-				if !slices.Contains(keys, key) {
-					t.Errorf("row %q of %q names %q, which is no core key of the format", e.name, s.name, key)
+				if !slices.Contains(keys, key) && blockOf(key) == "" {
+					t.Errorf("row %q of %q names %q, which is no core key of the format and no key of a proxy's own block", e.name, s.name, key)
 				}
 			}
 		}

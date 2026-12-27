@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=../../schema/proxyfile.schema.json
+# The conformance battery's file for how many clients the Envoy output's limit by client remembers
+# (envoy.rate_limit_clients): two, on a route limited that admits one request a minute for each client, as
+# nginx-plain.yaml's does. It runs the scenario of the clients remembered alone, whose rows count on every client the
+# route has seen, and only Envoy's entry runs it: the nginx and HAProxy generators read nothing of the envoy block. It
+# writes no tls, so the client is the last X-Forwarded-For entry and the battery's clients reach it in plain HTTP.
+listen: 10000
+admin: 9901
+services:
+  shop: {http: 8080, addresses: ["10.0.1.11", "10.0.1.12"]}
+origins:
+  local: {hosts: [127.0.0.1, localhost]}
+routes:
+  - {name: limited, prefix: /limited/, to: shop, rate_limit: {requests: 1, per: 1m, by: client}}
+envoy: {rate_limit_clients: 2}

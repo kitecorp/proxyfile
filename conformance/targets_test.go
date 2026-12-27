@@ -80,6 +80,9 @@ var (
 	// scenario alone.
 	environmentFile = file{label: "environment-services", proxyfile: "testdata/environment-services.yaml",
 		scenarios: []string{environment.name}}
+	// clientsFile is the battery's file whose limit by client remembers two clients, which only Envoy's entry runs, as
+	// the key is of the envoy block; it runs the rows of that scenario alone.
+	clientsFile = file{label: "rate-limit-clients", proxyfile: "testdata/rate-limit-clients.yaml", scenarios: []string{remembered.name}}
 )
 
 // haproxyLimitsFile is the battery's file for HAProxy's connection limit, which Envoy's entry and each HAProxy entry
@@ -133,6 +136,7 @@ func targets(t testing.TB) []target {
 			requestLimitKeysFile,
 			routeLimitFile,
 			environmentFile,
+			clientsFile,
 		},
 		image: image,
 		// Envoy writes its log lines to stdout every 10 s by default; every 100 ms, a row that reads them (answer.logged)

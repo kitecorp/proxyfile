@@ -86,10 +86,24 @@ func labelled(files []fileKeys, label string) []fileKeys {
 	return found
 }
 
-// refusesAny reports whether the target named name declares one of keys refused.
+// refusesAny reports whether the target named name declares one of keys refused, or reads nothing of one, a key of
+// another proxy's own block: a row that depends on either is not asked of it.
 func refusesAny(name string, keys []string) bool {
 	declared, _ := format.TargetNamed(name)
-	return slices.ContainsFunc(keys, func(key string) bool { return declared.Keys[key].Level == format.Refused })
+	return slices.ContainsFunc(keys, func(key string) bool {
+		block := blockOf(key)
+		return declared.Keys[key].Level == format.Refused || block != "" && block != name
+	})
+}
+
+// blockOf returns the name of the target in whose own block key is, such as envoy for envoy.rate_limit_clients, or ""
+// for a key of no such block. A misspelled key of a block is one no file writes, which rowProblems reports.
+func blockOf(key string) string {
+	block, _, _ := strings.Cut(key, ".")
+	if _, ok := format.TargetNamed(block); !ok {
+		return ""
+	}
+	return block
 }
 
 // exercised returns, sorted, every key a row exercises on files: the keys of each row that runs on one of them.

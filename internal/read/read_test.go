@@ -762,7 +762,7 @@ func TestReadOtherExamples(t *testing.T) {
 	t.Run("minimal", func(t *testing.T) {
 		g := readExample(t, "minimal").Gateway
 		runChecks(t, []check{
-			{"envoy", g.Envoy, model.Envoy{Namespace: "proxyfile", ConnectBridge: true}},
+			{"envoy", g.Envoy, model.Envoy{Namespace: "proxyfile", RateLimitClients: 65536, ConnectBridge: true}},
 			{"admin", g.Admin, (*model.Port)(nil)},
 			{"limits", g.Limits, model.Limits{}},
 			{"timeouts", g.Timeouts, model.Timeouts{}},

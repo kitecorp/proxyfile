@@ -24,9 +24,10 @@ type scenario struct {
 // exchange is one request and the answer it must get.
 type exchange struct {
 	name string
-	// keys are the core keys the row's answer depends on (format.CoreKeys spelling). The row runs only on a file that
-	// writes every one of them, because a file without one gives another answer, which says nothing of the proxy; a
-	// row with none runs on every file.
+	// keys are the core keys the row's answer depends on (format.CoreKeys spelling), and those of one proxy's own
+	// block, such as envoy.rate_limit_clients, which only that proxy's entries are held to. The row runs only on a file
+	// that writes every one of them, because a file without one gives another answer, which says nothing of the proxy;
+	// a row with none runs on every file.
 	keys []string
 	send request
 	want answer

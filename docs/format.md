@@ -113,6 +113,7 @@ tracing:
 envoy:
   namespace: example.gateway
   heap: 256MiB
+  rate_limit_clients: 10000
   connect_bridge: true
 ```
 
@@ -306,4 +307,9 @@ default): an IPv6 client is counted by its /64 network, where 2.6.0 counted each
 IPv4 client by its address, as before ([Rate limits](routes.md#rate-limits)). The new file needs Envoy 1.38 or later,
 where 2.6.0's loads in Envoy 1.37 too ([Defaults](defaults.md)). Until such a file is rendered again, `proxyfile check`
 reports its 2.6.0 output as different. Every other file, one whose limits are all `by: all` among them, renders byte for
-byte as 2.6.0 renders it, for each target, and so does its RPC table. No key is new.
+byte as 2.6.0 renders it, for each target, and so does its RPC table.
+
+2.7 adds one key, `envoy.rate_limit_clients`: how many clients the Envoy output remembers for each route with a limit by
+client, a whole number from 1 to 4294967295 ([`envoy`](envoy.md#envoyrate_limit_clients)). A file that does not write it
+keeps 65,536, as 2.6.0 did. `--target nginx` and `--target haproxy` leave it as written, as they leave the rest of the
+`envoy` block.

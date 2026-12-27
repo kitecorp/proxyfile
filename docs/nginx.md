@@ -509,9 +509,9 @@ rpc entry alike:
   63.3 s).
 - **`routes[].rate_limit.by`**: an IPv6 client is counted by its whole address, where the Envoy output counts its /64
   network; each limited route remembers about 120,000 clients in up to 16 MiB of shared memory, where the Envoy output
-  remembers 65,536, so a client is forgotten later. The first is on [the list of ways nginx is less
-  strict](#where-nginx-is-less-strict-than-the-envoy-output). The zone takes its pages of shared memory as clients
-  arrive.
+  remembers 65,536 or as many as envoy.rate_limit_clients says, so the two forget a client at different times. The first
+  is on [the list of ways nginx is less strict](#where-nginx-is-less-strict-than-the-envoy-output). The zone takes its
+  pages of shared memory as clients arrive.
 
 A zone is named by its number and the kind of its key, `pf_rl_<n>_all`, `pf_rl_<n>_peer` or `pf_rl_<n>_client`,
 because nginx refuses a reload that gives a zone another key and keeps the old configuration running with one line in

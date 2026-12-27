@@ -85,7 +85,7 @@ var (
 			Applies: countAbove(0)}}}
 	// The key of a client is HAProxy's own ipmask(32,64) on its address (the generator's clientNetwork). A table of size
 	// 100k holds 102,400 clients (show table on HAProxy 3.2.26 and 3.4.7).
-	haproxyRateBy = Support{Level: Partial, Note: "each limited route remembers 102,400 clients, where the Envoy output remembers 65,536, so a client is forgotten later"}
+	haproxyRateBy = Support{Level: Partial, Note: "each limited route remembers 102,400 clients, where the Envoy output remembers 65,536 or as many as envoy.rate_limit_clients says, so the two forget a client at different times"}
 )
 
 // haproxyTimer refuses a time an HAProxy timer does not hold.

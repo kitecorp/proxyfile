@@ -355,9 +355,8 @@ func TestRenderProblems(t *testing.T) {
 }
 
 // A render for one proxy reads the core keys and its own block and leaves the other blocks alone, so one file carries
-// what each proxy needs. A render for nginx reads nothing of the envoy block, refuses none of it and writes the grpc
-// example's own nginx.conf and proxyfile.js whatever the block holds, while a render for envoy reads each key as
-// written.
+// what each proxy needs. A render for nginx or HAProxy reads nothing of the envoy block, refuses none of it and writes
+// the grpc example's own files whatever the block holds, while a render for envoy reads each key as written.
 func TestReadLeavesTheEnvoyBlockToEnvoy(t *testing.T) {
 	example := string(testsupport.ReadFile(t, filepath.Join(exampleDir("grpc/yaml"), "proxyfile.yaml")))
 	// The example ends with its own envoy block, which each row replaces with the block it reads.
@@ -375,25 +374,28 @@ func TestReadLeavesTheEnvoyBlockToEnvoy(t *testing.T) {
 		name, block string
 		envoy       model.Envoy    // what a render for envoy reads as the block
 		tracing     *model.Tracing // what a render for envoy reads as tracing
-		problems    []string       // what a render for either target answers instead
+		problems    []string       // what a render for each target answers instead
 	}{
-		{name: "namespace", block: "envoy: {namespace: edge}\n", envoy: model.Envoy{Namespace: "edge", ConnectBridge: true}},
-		{name: "heap", block: "envoy: {heap: 192MiB}\n", envoy: model.Envoy{Namespace: "proxyfile", ConnectBridge: true,
+		{name: "namespace", block: "envoy: {namespace: edge}\n", envoy: model.Envoy{Namespace: "edge", RateLimitClients: 65536, ConnectBridge: true}},
+		{name: "heap", block: "envoy: {heap: 192MiB}\n", envoy: model.Envoy{Namespace: "proxyfile", RateLimitClients: 65536, ConnectBridge: true,
 			Heap: &model.Size{Bytes: 201326592, Pos: model.Pos{File: "g.yaml", Line: 15, Column: 15}}}},
-		{name: "connect_bridge", block: "envoy: {connect_bridge: true}\n", envoy: model.Envoy{Namespace: "proxyfile", ConnectBridge: true}},
-		{name: "tracing", block: xray, envoy: model.Envoy{Namespace: "proxyfile", ConnectBridge: true},
+		{name: "connect_bridge", block: "envoy: {connect_bridge: true}\n", envoy: model.Envoy{Namespace: "proxyfile", RateLimitClients: 65536, ConnectBridge: true}},
+		{name: "rate_limit_clients", block: "envoy: {rate_limit_clients: 2}\n", envoy: model.Envoy{Namespace: "proxyfile", RateLimitClients: 2, ConnectBridge: true}},
+		{name: "tracing", block: xray, envoy: model.Envoy{Namespace: "proxyfile", RateLimitClients: 65536, ConnectBridge: true},
 			tracing: &model.Tracing{XRay: &model.XRay{Address: "127.0.0.1", Port: 2000, Segment: "example-gateway"}}},
 		// The reader refuses a file that writes both places before the target's rule runs, so a Tracing read with
 		// envoy.tracing written came from the block.
 		{name: "both places", block: "tracing:\n  provider:\n    xray: {segment: s}\n" + xray,
 			problems: []string{"g.yaml:19:3: write tracing or envoy.tracing, not both"}},
 	}
+	written := map[string][]string{"nginx": {"nginx.conf", "proxyfile.js"}, "haproxy": {"haproxy.cfg", "proxyfile.lua"}}
 	for _, c := range cases {
-		for _, target := range []string{"nginx", "envoy"} {
+		for _, target := range []string{"nginx", "haproxy", "envoy"} {
 			t.Run(c.name+"/"+target, func(t *testing.T) {
 				t.Chdir(t.TempDir())
 				testsupport.WriteFile(t, "g.yaml", base+c.block)
-				run, problems := Read(Request{Proxyfile: "g.yaml", Out: "nginx.conf", Target: target})
+				chosen, _ := TargetNamed(target)
+				run, problems := Read(Request{Proxyfile: "g.yaml", Out: chosen.Config, Target: target})
 				if got := testsupport.ProblemStrings(problems); !slices.Equal(got, c.problems) {
 					t.Fatalf("Read problems = %q, want %q", got, c.problems)
 				}
@@ -401,19 +403,19 @@ func TestReadLeavesTheEnvoyBlockToEnvoy(t *testing.T) {
 					return
 				}
 				envoy, tracing := c.envoy, c.tracing
-				if target == "nginx" {
+				if target != "envoy" {
 					envoy, tracing = model.Envoy{}, nil
 				}
 				if got := run.input.Gateway; !reflect.DeepEqual(got.Envoy, envoy) || !reflect.DeepEqual(got.Tracing, tracing) {
 					t.Errorf("Envoy = %s, Tracing = %s, want %s and %s", asJSON(t, got.Envoy), asJSON(t, got.Tracing),
 						asJSON(t, envoy), asJSON(t, tracing))
 				}
-				if target != "nginx" {
+				if target == "envoy" {
 					return
 				}
 				files, problems := run.Files()
-				if got := paths(files); problems != nil || !slices.Equal(got, []string{"nginx.conf", "proxyfile.js"}) {
-					t.Fatalf("Files = %q, problems %q, want nginx.conf and proxyfile.js", got, testsupport.ProblemStrings(problems))
+				if got := paths(files); problems != nil || !slices.Equal(got, written[target]) {
+					t.Fatalf("Files = %q, problems %q, want %q", got, testsupport.ProblemStrings(problems), written[target])
 				}
 				for _, file := range files {
 					path := filepath.Join(committed, file.Path)
@@ -1519,6 +1521,9 @@ typed_config:
 - entries: [{key: bucket, value: shop}, {key: ipv4_in_ipv6}, {key: masked_remote_address}]
   token_bucket: {max_tokens: 150, tokens_per_fill: 100, fill_interval: 1s}
 `},
+		// The largest uint32, so a value written as a float fails.
+		{name: "rate limits, the clients remembered", proxyfile: strings.Replace(limitedWithAuth, "envoy: {", "envoy: {rate_limit_clients: 4294967295, ", 1),
+			at: slices.Concat(limiter, []any{"max_dynamic_descriptors"}), want: "4294967295"},
 		// A file with no limit by client is written as 2.6.0 wrote it, with no action that needs Envoy 1.38.
 		{name: "rate limits by all alone", proxyfile: limitedForAll, at: slices.Concat(limiter, []any{"rate_limits"}), want: `
 - actions:
