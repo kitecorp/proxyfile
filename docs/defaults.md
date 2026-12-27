@@ -22,6 +22,13 @@ what that is.
   `could not find @type 'type.googleapis.com/envoy.extensions.clusters.dns.v3.DnsCluster'`; 1.33.0 to 1.33.13 were not
   measured. proxyfile 2.1.0 wrote the DNS settings on the cluster itself, a form all three load. Separately, Envoy
   1.33.14 refuses `balance: hash` (`no such field: 'hash_policy'`); the lowest version that takes it was not measured.
+- **A rate limit by client counts an IPv6 client by its /64 network and an IPv4 address written as IPv6 whole**
+  ([Rate limits](routes.md#rate-limits)), which the Envoy output tells apart with the rate limit action
+  `remote_address_match`. A file with a `rate_limit` that counts by client therefore needs Envoy 1.38 or later: the
+  action first appears in Envoy 1.38.0 (`route_components.proto` does not hold it at v1.37.11). Measured with
+  `envoy --mode validate` in the official images, such a file loads in Envoy 1.38.0, 1.38.9 and 1.40.2, and Envoy
+  1.37.11 refuses it with `no such field: 'remote_address_match'`; a file whose limits are all `by: all` holds no such
+  action and loads in all four.
 - **The client's address** is `forwarded` without `tls` and `connection` with it, when `client_address` is not
   written. With `forwarded` (`use_remote_address: false`) a proxy stands in front: `X-Forwarded-For` passes as it came,
   `X-Forwarded-Proto` is kept when present, and with no trusted hops Envoy takes the last `X-Forwarded-For` entry, the

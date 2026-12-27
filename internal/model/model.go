@@ -254,8 +254,8 @@ type RPC struct {
 }
 
 // RateLimit is a token bucket: it holds at most Requests + Burst tokens and refills at Requests tokens per Per, and
-// each request takes one. Burst is 0 and ByClient true when not written; ByClient gives each client address a bucket
-// of its own, and false counts every client together.
+// each request takes one. Burst is 0 and ByClient true when not written; ByClient gives each client a bucket of its
+// own, and false counts every client together.
 type RateLimit struct {
 	Requests, Burst int64
 	Per             Time

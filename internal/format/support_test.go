@@ -684,7 +684,7 @@ func TestHeaderNamesNeedNoEscaping(t *testing.T) {
 func TestLessStrictWarning(t *testing.T) {
 	for _, c := range []struct{ target, want string }{
 		{"envoy", ""},
-		{"nginx", `this nginx configuration is less strict than the Envoy output in 19 ways; docs/nginx.md lists them under "Where nginx is less strict than the Envoy output"`},
+		{"nginx", `this nginx configuration is less strict than the Envoy output in 20 ways; docs/nginx.md lists them under "Where nginx is less strict than the Envoy output"`},
 		{"haproxy", `this HAProxy configuration is less strict than the Envoy output in 12 ways; docs/haproxy.md lists them under "Where HAProxy is less strict than the Envoy output"`},
 	} {
 		target, _ := TargetNamed(c.target)
@@ -771,6 +771,7 @@ func TestLessStrictWays(t *testing.T) {
 			{"auth.ask", "a request whose client closes its connection during the check can still reach the service"},
 			{"auth.send_request", "under forwarded, an x-forwarded-proto that is neither http nor https is told to the check as it arrived"},
 			{"routes[].rpc.retries", "a retried request or call is sent again at once and with no limit on retries at the same time"},
+			{"routes[].rate_limit.by", "an IPv6 client that changes its address inside its /64 network gets a new count"},
 			{"log", "a chunked answer its service cuts short writes no upstream-failure line"},
 		}},
 	} {
@@ -908,7 +909,7 @@ func TestHAProxyWrites(t *testing.T) {
 			refuses: "a time above 2147483647 ms: HAProxy's timers hold at most 2147483647 ms; write a shorter period, or render it for envoy"},
 		{key: "routes[].rpc.rate_limit.burst", level: Partial, note: "written as 0 alone, as HAProxy's own http_req_rate admits the requests of each period and no burst above them",
 			refuses: "above 0: HAProxy's rate counts the requests of a period and has no burst; write burst: 0 or leave it out, or render it for envoy"},
-		{key: "routes[].rpc.rate_limit.by", level: Partial, note: "an IPv4 client is counted by its address and an IPv6 client by its /64 network, HAProxy's own ipmask(32,64), so the addresses of one IPv6 network share a count"},
+		{key: "routes[].rpc.rate_limit.by", level: Partial, note: "each limited route remembers 102,400 clients, where the Envoy output remembers 65,536, so a client is forgotten later"},
 		{key: "routes[].rpc.to", level: Supported},
 		{key: "routes[].rpc.to.<package pattern>", level: Supported},
 		{key: "routes[].rpc.to.<package pattern>.service", level: Supported},
@@ -932,7 +933,7 @@ func TestHAProxyWrites(t *testing.T) {
 			refuses: "a time above 2147483647 ms: HAProxy's timers hold at most 2147483647 ms; write a shorter period, or render it for envoy"},
 		{key: "routes[].rate_limit.burst", level: Partial, note: "written as 0 alone, as HAProxy's own http_req_rate admits the requests of each period and no burst above them",
 			refuses: "above 0: HAProxy's rate counts the requests of a period and has no burst; write burst: 0 or leave it out, or render it for envoy"},
-		{key: "routes[].rate_limit.by", level: Partial, note: "an IPv4 client is counted by its address and an IPv6 client by its /64 network, HAProxy's own ipmask(32,64), so the addresses of one IPv6 network share a count"},
+		{key: "routes[].rate_limit.by", level: Partial, note: "each limited route remembers 102,400 clients, where the Envoy output remembers 65,536, so a client is forgotten later"},
 		{key: "rpc", level: Supported},
 		{key: "rpc.methods", level: Supported},
 		{key: "rpc.methods[].service", level: Supported},

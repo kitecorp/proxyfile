@@ -22,8 +22,9 @@ import (
 // byte more refused, a GET, a query and a compressed request refused) is the conformance battery's scenario "a method's
 // request limit" (conformance/scenarios_test.go), run on Envoy 1.40.2.
 
-// A file that writes no max_request_bytes renders the bytes v2.3.1 rendered for it: examples/full's YAML form as it was
-// at v2.3.1, every key but a few, and the Envoy file v2.3.1 wrote for it (go run ./cmd/proxyfile render at the tag).
+// A file that writes no max_request_bytes renders the bytes v2.3.1 rendered for it, but for the lines that count a
+// client of a rate limit by client: examples/full's YAML form as it was at v2.3.1, every key but a few, and the Envoy
+// file v2.3.1 wrote for it (go run ./cmd/proxyfile render at the tag), with those lines as they are written now.
 // -update never rewrites these two files, where it rewrites examples/full once the example takes the key.
 func TestFilesWithoutTheLimitRenderAs231Did(t *testing.T) {
 	dir := t.TempDir()

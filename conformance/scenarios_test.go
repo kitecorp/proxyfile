@@ -3272,9 +3272,10 @@ func grpcToCatalog(then string) request {
 // clientKeys: every value measured on Envoy 1.40.2. nginx-plain's route limited admits one request a minute for each
 // client, which under client_address forwarded, that file's, is the last X-Forwarded-For entry when that entry is an
 // IPv4 or IPv6 address, compared by value, and otherwise the peer: an entry with a port, in brackets, with a leading
-// zero or with a zone is no address. Each row sends after the rows before it, so a 200 is a client's first request and
-// a 429 one whose bucket a row before spent. No other row sends to the route, and every other file that writes a
-// limit's by has no such route, so there each request reaches shop.
+// zero or with a zone is no address. An IPv6 address is counted by its /64 network, where nginx counts it whole, and an
+// IPv4 address written as IPv6 by its whole address. Each row sends after the rows before it, so a 200 is a client's
+// first request and a 429 one whose bucket a row before spent. No other row sends to the route, and every other file
+// that writes a limit's by has no such route, so there each request reaches shop.
 var clientKeys = scenario{name: "client keys",
 	exchanges: []exchange{
 		{name: "an entry with a port is the peer", keys: limitByKeys, send: toLimited("10.80.0.1:80"),
@@ -3299,6 +3300,18 @@ var clientKeys = scenario{name: "client keys",
 			want: answer{status: 200, service: "shop"}, on: spentOnPlain},
 		{name: "an IPv6 address with a zone is the peer", keys: limitByKeys, send: toLimited("fd04::8%eth0"),
 			want: answer{status: 200, service: "shop"}, on: spentOnPlain},
+		{name: "an address of the next IPv6 network is a client of its own", keys: limitByKeys, send: toLimited("fd02:0:0:1::1"),
+			want: answer{status: 200, service: "shop"}},
+		{name: "another address of that IPv6 network is the same client", keys: limitByKeys, send: toLimited("fd02:0:0:1:ffff:ffff:ffff:ffff"),
+			want: answer{status: 200, service: "shop"}, on: spentOnPlain,
+			by: map[string]own{"nginx": {difference: "routes[].rate_limit.by", files: []string{"nginx-plain"},
+				literal: literal{want: answer{status: 200, service: "shop"}}}}},
+		{name: "an IPv4 address written as IPv6 is a client of its own", keys: limitByKeys, send: toLimited("::ffff:10.80.0.6"),
+			want: answer{status: 200, service: "shop"}},
+		{name: "that IPv4 address written as IPv6 again is the same client", keys: limitByKeys, send: toLimited("::ffff:10.80.0.6"),
+			want: answer{status: 200, service: "shop"}, on: spentOnPlain},
+		{name: "another IPv4 address written as IPv6 is another client", keys: limitByKeys, send: toLimited("::ffff:10.80.0.7"),
+			want: answer{status: 200, service: "shop"}},
 	}}
 
 // limitByKeys are what the client keys' rows depend on: a limit by client. The rows also depend on client_address

@@ -747,14 +747,15 @@ var nginxTarget = Target{Name: "nginx", Title: "nginx", Keys: map[string]Support
 // paced plans with per 1s, 2s and 1m and burst 0 and 5, and 200 requests sent at once to 12 workers admitted the 10 of
 // a limit of 10 (measured on nginx 1.30.6 and 1.31.8 beside Envoy 1.40.2). Both end the connection after every HTTP/1.1
 // request over the limit with a body, a gRPC call and a Connect call among them, and keep it after one with none.
-// nginx keeps a rate as thousandths of a request a second, rounded down. Its zone of 16 MiB held 120,000 clients,
-// where Envoy forgets the oldest past 65,536.
+// nginx keeps a rate as thousandths of a request a second, rounded down. It counts an IPv6 client by its whole address,
+// where the Envoy output counts its /64 network, and its zone of 16 MiB held 120,000 clients, where Envoy forgets the
+// oldest past 65,536.
 var (
 	nginxRatePer = Support{Level: Partial,
 		Note:    "a rate a minute is kept in thousandths of a request a second, rounded down, so 1 a minute refills every 62.5 s where the Envoy output refills every 60 s (nginx refused at 62.1 s and admitted at 63.3 s)",
 		Refuses: []Refusal{nginxNoWholeRate}}
 	nginxRateBy = Support{Level: Partial,
-		Note: "each limited route remembers about 120,000 clients in up to 16 MiB of shared memory, where the Envoy output remembers 65,536, so a client is forgotten later"}
+		Note: "an IPv6 client is counted by its whole address, where the Envoy output counts its /64 network; each limited route remembers about 120,000 clients in up to 16 MiB of shared memory, where the Envoy output remembers 65,536, so a client is forgotten later"}
 )
 
 // nginxLessStrict are the ways the nginx output is less strict than the Envoy output, measured on nginx 1.30.6 and
@@ -839,6 +840,8 @@ var nginxLessStrict = []LessStrict{
 	// before a retry or a limit on the retries in flight (nginx.org, ngx_http_grpc_module and ngx_http_core_module).
 	{Row: "routes[].rpc.retries", Name: "a retried request or call is sent again at once and with no limit on retries at the same time",
 		Measured: "A call whose first connection was refused is sent to the next backend at once, where the Envoy output waits 25 ms, and every such call is retried, where the Envoy output retries at most 3 at the same time and fails the others. A request of a retried route is retried at once and with no limit too: at 1,000 requests a second for 60 s, each first try refused, nginx served every one of the 60,000 or 60,001 requests on a second try in each of ten runs, where the Envoy output served 13,452 to 13,765 and answered the others 502, and nginx's 99th percentile was 0.49 ms on 1.30.6 and 0.45 ms on 1.31.8, where the Envoy output's was 24.4 ms (the medians of four and five runs on mains power; measured on nginx 1.30.6 and 1.31.8 beside Envoy 1.40.2)."},
+	{Row: "routes[].rate_limit.by", Name: "an IPv6 client that changes its address inside its /64 network gets a new count",
+		Measured: "With `by: client`, on a route or on the rpc entry, nginx counts an IPv6 client by its whole address, so one that spent its limit is served again from another address of its /64 network, where the Envoy output counts the network and answers `429`: under a limit of 2 requests a minute, `2001:db8:0:1::2` was served after `2001:db8:0:1::1` had spent both."},
 	{Row: "log", Name: "a chunked answer its service cuts short writes no upstream-failure line",
 		Measured: "A service that closes its connection after the first chunk of a chunked `200` answer reaches the client as it does through the Envoy output, which then writes the request line with the flag `UPE`, whatever `log` says, and a `gateway_upstream_failure` line; nginx writes no upstream-failure line, and the request line only when `log` takes the request by its status or its share: nginx records the answer as complete, and with no content-length there is no length to compare the bytes it received to. An answer cut short before its content-length is logged as the Envoy output logs it."},
 }
