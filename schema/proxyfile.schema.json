@@ -211,7 +211,7 @@
     },
     "envoy": {
       "additionalProperties": false,
-      "description": "The settings only the Envoy generator reads: the namespace of the gateway's metadata, its heap budget, the old place of tracing and the Connect bridge.",
+      "description": "The settings only the Envoy generator reads: the namespace of the gateway's metadata, its heap budget, how many clients a rate limit remembers, the old place of tracing and the Connect bridge.",
       "properties": {
         "connect_bridge": {
           "description": "true turns each Connect call on an RPC route into gRPC for the service, and the answer back into Connect; false routes gRPC calls alone. true when not written.",
@@ -226,6 +226,12 @@
           "description": "The namespace of the gateway's own metadata, which the routes and the request log use; proxyfile when not written.",
           "pattern": "^[a-z][a-z0-9._-]*$",
           "type": "string"
+        },
+        "rate_limit_clients": {
+          "description": "How many clients each limited route with by: client remembers; past it, the client seen longest ago is forgotten and starts again with a full bucket. 65536 when not written.",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
         },
         "tracing": {
           "additionalProperties": false,

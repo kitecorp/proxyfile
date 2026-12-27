@@ -195,7 +195,7 @@ static_resources:
               filter_enforced: {default_value: {numerator: 100, denominator: HUNDRED}}
               rate_limited_as_resource_exhausted: true
               always_consume_default_token_bucket: false
-              max_dynamic_descriptors: 65536
+              max_dynamic_descriptors: 10000
               rate_limits:
               - actions:
                 - metadata: {descriptor_key: bucket, metadata_key: {key: "example.gateway.rate_limit", path: [{key: all}]}, source: ROUTE_ENTRY}

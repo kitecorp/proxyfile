@@ -749,13 +749,13 @@ var nginxTarget = Target{Name: "nginx", Title: "nginx", Keys: map[string]Support
 // request over the limit with a body, a gRPC call and a Connect call among them, and keep it after one with none.
 // nginx keeps a rate as thousandths of a request a second, rounded down. It counts an IPv6 client by its whole address,
 // where the Envoy output counts its /64 network, and its zone of 16 MiB held 120,000 clients, where Envoy forgets the
-// oldest past 65,536.
+// oldest past envoy.rate_limit_clients, 65,536 when not written.
 var (
 	nginxRatePer = Support{Level: Partial,
 		Note:    "a rate a minute is kept in thousandths of a request a second, rounded down, so 1 a minute refills every 62.5 s where the Envoy output refills every 60 s (nginx refused at 62.1 s and admitted at 63.3 s)",
 		Refuses: []Refusal{nginxNoWholeRate}}
 	nginxRateBy = Support{Level: Partial,
-		Note: "an IPv6 client is counted by its whole address, where the Envoy output counts its /64 network; each limited route remembers about 120,000 clients in up to 16 MiB of shared memory, where the Envoy output remembers 65,536, so a client is forgotten later"}
+		Note: "an IPv6 client is counted by its whole address, where the Envoy output counts its /64 network; each limited route remembers about 120,000 clients in up to 16 MiB of shared memory, where the Envoy output remembers 65,536 or as many as envoy.rate_limit_clients says, so the two forget a client at different times"}
 )
 
 // nginxLessStrict are the ways the nginx output is less strict than the Envoy output, measured on nginx 1.30.6 and

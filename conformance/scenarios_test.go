@@ -17,7 +17,7 @@ import (
 // wait beside the rest of their own scenario alone: a later scenario's quiet and burst count on nothing else reaching
 // the proxy meanwhile. The rate limit runs last, so the requests the scenarios before it send to its route come first,
 // and its quiet lets that route's bucket fill again before its burst.
-var scenarios = []scenario{routing, mutualTLS, cors, unlisted, environment, auth, toldScheme, timeout, retry, gRPC, requestLimit, routeLimit, paths, asWritten, offRoute, clientKeys, hash, tracing, tracingRetried, rateLimit, cost, backendLimits, traffic}
+var scenarios = []scenario{routing, mutualTLS, cors, unlisted, environment, auth, toldScheme, timeout, retry, gRPC, requestLimit, routeLimit, paths, asWritten, offRoute, clientKeys, remembered, hash, tracing, tracingRetried, rateLimit, cost, backendLimits, traffic}
 
 // get is a GET over HTTP/1.1 to localhost, a host of the example's local environment.
 func get(path string) request {
@@ -3275,7 +3275,7 @@ func grpcToCatalog(then string) request {
 // zero or with a zone is no address. An IPv6 address is counted by its /64 network, where nginx counts it whole, and an
 // IPv4 address written as IPv6 by its whole address. Each row sends after the rows before it, so a 200 is a client's
 // first request and a 429 one whose bucket a row before spent. No other row sends to the route, and every other file
-// that writes a limit's by has no such route, so there each request reaches shop.
+// these rows run on has no such route, so there each request reaches shop.
 var clientKeys = scenario{name: "client keys",
 	exchanges: []exchange{
 		{name: "an entry with a port is the peer", keys: limitByKeys, send: toLimited("10.80.0.1:80"),
@@ -3322,8 +3322,30 @@ var limitByKeys = []string{"routes[].rate_limit.by"}
 // spentOnPlain is the literal of a request whose client's one request a minute a row before spent on nginx-plain.
 var spentOnPlain = map[string]literal{"nginx-plain": {want: answer{status: 429}}}
 
-// toLimited is a GET of nginx-plain's limited route sent by hand, with the X-Forwarded-For line forwardedFor, as
-// written, or none when it is empty.
+// remembered: every value measured on Envoy 1.40.2. rate-limit-clients' route limited admits one request a minute for
+// each client and remembers two clients, the last seen, a refused one among them. Each row sends after the rows before
+// it, and no other row sends to the route: with one other client in between, a client whose bucket is spent stays
+// refused, and with three it is forgotten and starts again. full remembers 10,000 clients and has no such route, so
+// there each request reaches shop.
+var remembered = scenario{name: "clients remembered",
+	exchanges: []exchange{
+		{name: "a first client is admitted", keys: rememberedKeys, send: toLimited("10.81.0.1"), want: answer{status: 200, service: "shop"}},
+		{name: "a second client is admitted", keys: rememberedKeys, send: toLimited("10.81.0.2"), want: answer{status: 200, service: "shop"}},
+		{name: "the first client is refused after one other", keys: rememberedKeys, send: toLimited("10.81.0.1"),
+			want: answer{status: 200, service: "shop"}, on: map[string]literal{"rate-limit-clients": {want: answer{status: 429}}}},
+		{name: "a third client is admitted", keys: rememberedKeys, send: toLimited("10.81.0.3"), want: answer{status: 200, service: "shop"}},
+		{name: "a fourth client is admitted", keys: rememberedKeys, send: toLimited("10.81.0.4"), want: answer{status: 200, service: "shop"}},
+		{name: "a fifth client is admitted", keys: rememberedKeys, send: toLimited("10.81.0.5"), want: answer{status: 200, service: "shop"}},
+		{name: "the first client is admitted again after three others", keys: rememberedKeys, send: toLimited("10.81.0.1"),
+			want: answer{status: 200, service: "shop"}},
+	}}
+
+// rememberedKeys are what the rows of the clients remembered depend on: a limit by client, and how many clients it
+// remembers, a key of the Envoy output's own block.
+var rememberedKeys = []string{"routes[].rate_limit.by", "envoy.rate_limit_clients"}
+
+// toLimited is a GET of nginx-plain's or rate-limit-clients' limited route sent by hand, with the X-Forwarded-For line
+// forwardedFor, as written, or none when it is empty.
 func toLimited(forwardedFor string) request {
 	r := request{proto: "http/1.1", method: "GET", host: "localhost", path: "/limited/1", raw: true}
 	if forwardedFor != "" {

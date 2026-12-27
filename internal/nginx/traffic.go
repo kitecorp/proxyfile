@@ -33,9 +33,9 @@ func rateOf(limit *model.RateLimit) (string, bool) {
 // every client with by: all, as nginx counts no request whose key is empty; with by: client it is the connection's peer
 // under client_address connection and the script's client key under forwarded (clientKeyLine). Every worker charges the
 // one zone in shared memory: 200 requests at once from many connections to 12 workers admitted 10 of a limit of 10, as
-// the Envoy output did. A zone of 16 MiB remembers more clients than the 65,536 the Envoy output remembers before it
-// forgets the oldest, so a client whose bucket is empty is forgotten later, a difference the declaration names
-// (measured on nginx 1.30.6 and 1.31.8 beside Envoy 1.40.2).
+// the Envoy output did. A zone of 16 MiB remembers about 120,000 clients and the Envoy output as many as
+// envoy.rate_limit_clients says, 65,536 when not written, so the two forget a client whose bucket is empty at different
+// times, a difference the declaration names (measured on nginx 1.30.6 and 1.31.8 beside Envoy 1.40.2).
 func limitZones(routes []route, e edge) []string {
 	var zones []string
 	written := 0

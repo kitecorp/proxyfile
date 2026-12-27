@@ -103,6 +103,10 @@ func TestCheck(t *testing.T) {
 				`g.yaml:6:83: "burst" must be a whole number from 0 to 4294967295`, `g.yaml:6:91: "by" must be one of: client, all`}},
 		{name: "rate limit on the rpc entry", spec: Proxyfile, document: m.Replaced(6, 6, `  - rpc: {to: {"*": app}, rate_limit: {requests: 0, per: 1s}}`),
 			want: []string{`g.yaml:6:50: "requests" must be a whole number from 1 to 4294967295`}},
+		{name: "no client to remember", spec: Proxyfile, document: m.Inserted(7, "envoy: {rate_limit_clients: 0}"),
+			want: []string{`g.yaml:7:29: "rate_limit_clients" must be a whole number from 1 to 4294967295`}},
+		{name: "clients to remember above Envoy's largest", spec: Proxyfile, document: m.Inserted(7, "envoy: {rate_limit_clients: 4294967296}"),
+			want: []string{`g.yaml:7:29: "rate_limit_clients" must be a whole number from 1 to 4294967295`}},
 		// A key that moved into the envoy block in 2.0 is refused at its 1.x place with its new place; the rest of limits
 		// stays where it was.
 		{name: "namespace at its 1.x place", spec: Proxyfile, document: m.Inserted(1, "namespace: example.gateway"),

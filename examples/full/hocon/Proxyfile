@@ -136,5 +136,6 @@ tracing {
 envoy {
   namespace = example.gateway
   heap = 256MiB
+  rate_limit_clients = 10000
   connect_bridge = true
 }

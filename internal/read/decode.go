@@ -127,13 +127,18 @@ func (d *decoder) limits(root *tree.Node) model.Limits {
 	return limits
 }
 
+// defaultRateLimitClients is envoy.rate_limit_clients when not written. Envoy's own default, 20, would let a client past
+// its limit as soon as 20 others were seen.
+const defaultRateLimitClients = 65536
+
 // envoy reads the envoy block, which holds what only the Envoy generator reads.
 func (d *decoder) envoy(root *tree.Node) model.Envoy {
 	n := root.Get("envoy")
 	return model.Envoy{
-		Namespace:     cmp.Or(n.GetText("namespace"), "proxyfile"),
-		Heap:          d.size(root, "envoy", "heap"),
-		ConnectBridge: n.GetText("connect_bridge") != "false",
+		Namespace:        cmp.Or(n.GetText("namespace"), "proxyfile"),
+		Heap:             d.size(root, "envoy", "heap"),
+		RateLimitClients: cmp.Or(number(n.Get("rate_limit_clients")), defaultRateLimitClients),
+		ConnectBridge:    n.GetText("connect_bridge") != "false",
 	}
 }
 

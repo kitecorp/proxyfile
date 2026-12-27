@@ -31,9 +31,10 @@ type Gateway struct {
 
 // Envoy is the envoy block: what only the Envoy generator reads.
 type Envoy struct {
-	Namespace     string // "proxyfile" when not written
-	Heap          *Size  // nil when not written
-	ConnectBridge bool   // true when not written
+	Namespace        string // "proxyfile" when not written
+	Heap             *Size  // nil when not written
+	RateLimitClients int64  // how many clients each limited route with by: client remembers; 65536 when not written
+	ConnectBridge    bool   // true when not written
 }
 
 // TLS is the public listener's certificate and key, and the CA a client's certificate must chain to when tls.clients

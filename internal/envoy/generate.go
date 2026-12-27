@@ -186,7 +186,8 @@ func Generate(in generator.Input) ([]generator.File, error) {
 	}
 	written, buckets := generator.WrittenHeaders(in.Origins), generator.Buckets(g)
 	filterValues := data{"Namespace": g.Envoy.Namespace, "Check": check(in), "JWT": jwt(g), "Script": connectStatus,
-		"RateLimitNamespace": rateLimitNamespace(g.Envoy.Namespace), "Buckets": buckets, "Written": written,
+		"RateLimitNamespace": rateLimitNamespace(g.Envoy.Namespace), "RateLimitClients": g.Envoy.RateLimitClients,
+		"Buckets": buckets, "Written": written,
 		"LimitsClients": slices.ContainsFunc(buckets, func(bucket generator.Bucket) bool { return bucket.ByClient })}
 	var filters []*yaml.Node
 	// The router is written in every file and marked, so a limit always finds its place.
