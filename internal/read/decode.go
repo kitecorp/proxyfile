@@ -457,7 +457,7 @@ func (d *decoder) routes(n *tree.Node) []model.Route {
 const largestBucketTokens = math.MaxUint32
 
 // rateLimit reads a route's or the rpc entry's limit with the defaults the description's Docs name: no burst, and each
-// client address counted on its own. A per below a second is refused, though Envoy takes a fill interval down to 50ms
+// client counted on its own. A per below a second is refused, though Envoy takes a fill interval down to 50ms
 // (local_ratelimit_impl.cc): nginx's limit_req writes a rate per second or per minute, so it could not carry one.
 func (d *decoder) rateLimit(n *tree.Node) *model.RateLimit {
 	if n == nil {

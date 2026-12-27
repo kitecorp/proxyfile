@@ -808,8 +808,9 @@ robin for a hash: it is a TCP section whose one client is HAProxy itself.
 - [`track-sc0`](https://docs.haproxy.org/3.4/configuration.html#4.4-track-sc0) keys each request by the client's
   address, the connection's peer or under `forwarded` the last `X-Forwarded-For` address, in a table of up to 100k
   clients that forgets its oldest when full, or with `by: all` by one key for every client. An IPv6 client is counted
-  by its /64 network ([`ipmask(32,64)`](https://docs.haproxy.org/3.4/configuration.html#7.3.1-ipmask)), so a client
-  that moves inside its own network keeps its count.
+  by its /64 network ([`ipmask(32,64)`](https://docs.haproxy.org/3.4/configuration.html#7.3.1-ipmask)), as the Envoy
+  output counts it but for two forms of address ([Rate limits](routes.md#rate-limits)), so a client that moves inside
+  its own network keeps its count.
 - A request past `requests`, a gRPC call too, gets HAProxy's own `429`
   ([`http-request deny`](https://docs.haproxy.org/3.4/configuration.html#4.4-deny)), after the origin is admitted and
   before the auth check.

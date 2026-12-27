@@ -83,8 +83,9 @@ var (
 		Note: "written as 0 alone, as HAProxy's own http_req_rate admits the requests of each period and no burst above them",
 		Refuses: []Refusal{{Form: "above 0", Instead: "HAProxy's rate counts the requests of a period and has no burst; write burst: 0 or leave it out, or render it for envoy",
 			Applies: countAbove(0)}}}
-	// The key of a client is HAProxy's own ipmask(32,64) on its address (the generator's clientNetwork).
-	haproxyRateBy = Support{Level: Partial, Note: "an IPv4 client is counted by its address and an IPv6 client by its /64 network, HAProxy's own ipmask(32,64), so the addresses of one IPv6 network share a count"}
+	// The key of a client is HAProxy's own ipmask(32,64) on its address (the generator's clientNetwork). A table of size
+	// 100k holds 102,400 clients (show table on HAProxy 3.2.26 and 3.4.7).
+	haproxyRateBy = Support{Level: Partial, Note: "each limited route remembers 102,400 clients, where the Envoy output remembers 65,536, so a client is forgotten later"}
 )
 
 // haproxyTimer refuses a time an HAProxy timer does not hold.

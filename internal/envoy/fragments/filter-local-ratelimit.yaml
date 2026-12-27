@@ -1,10 +1,16 @@
 # The rate limits, after CORS and before ext_authz and the Connect-gRPC bridge. The buckets live here, in descriptors,
 # one for each limited entry of routes: each route copy carries its bucket's id in its metadata, under the key client
-# or all, and the filter's own rate_limits read it from there (source: ROUTE_ENTRY). With client, the remote_address
-# entry, written without a value, gives each client address a bucket of its own; Envoy keeps at most
-# max_dynamic_descriptors of them for each such descriptor, 20 by default, dropping the least recently used
-# (local_rate_limit.proto). Both rate_limits entries are written whatever the routes use, because an entry no route's
-# metadata answers gives no descriptor and limits nothing.
+# or all, and the filter's own rate_limits read it from there (source: ROUTE_ENTRY); an entry no route's metadata
+# answers gives no descriptor and limits nothing. With client, the last two entries of a descriptor, written without a
+# value, give each client a bucket of its own; Envoy keeps at most max_dynamic_descriptors of them for each such
+# descriptor, 20 by default, dropping the least recently used (local_rate_limit.proto).
+#
+# masked_remote_address counts an IPv4 address whole and an IPv6 one by its /64 network: one client holds a whole /64,
+# so it cannot start a new bucket by moving inside it. An IPv4 address written as IPv6, ::ffff:a.b.c.d, is IPv6 to
+# Envoy and in the one network ::/64 with every other, so ipv4_in_ipv6 adds the whole address for that range and one
+# word for every other address: an action whose match fails gives no descriptor, so exactly one of the two client
+# entries answers. remote_address_match needs Envoy 1.38, so a file with no limit by client writes its client entry,
+# which nothing answers, without it.
 #
 # Measured on Envoy 1.40.2: every environment's copy of a route shares one bucket, and every RPC route of the rpc entry
 # shares the entry's; a route with no limit carries no id and, with no default bucket and
@@ -32,11 +38,22 @@ typed_config:
   rate_limits:
   - actions:
     - metadata: {descriptor_key: bucket, metadata_key: {key: {{q .RateLimitNamespace}}, path: [{key: all}]}, source: ROUTE_ENTRY}
+{{- if .LimitsClients}}
+  - actions:
+    - metadata: {descriptor_key: bucket, metadata_key: {key: {{q .RateLimitNamespace}}, path: [{key: client}]}, source: ROUTE_ENTRY}
+    - remote_address_match: {descriptor_key: ipv4_in_ipv6, descriptor_value: none, address_matcher: {ranges: [{address_prefix: "::ffff:0:0", prefix_len: 96}], invert_match: true}}
+    - masked_remote_address: {v4_prefix_mask_len: 32, v6_prefix_mask_len: 64}
+  - actions:
+    - metadata: {descriptor_key: bucket, metadata_key: {key: {{q .RateLimitNamespace}}, path: [{key: client}]}, source: ROUTE_ENTRY}
+    - remote_address_match: {descriptor_key: ipv4_in_ipv6, descriptor_value: "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%", address_matcher: {ranges: [{address_prefix: "::ffff:0:0", prefix_len: 96}]}}
+    - masked_remote_address: {v4_prefix_mask_len: 32, v6_prefix_mask_len: 64}
+{{- else}}
   - actions:
     - metadata: {descriptor_key: bucket, metadata_key: {key: {{q .RateLimitNamespace}}, path: [{key: client}]}, source: ROUTE_ENTRY}
     - remote_address: {}
+{{- end}}
   descriptors:
 {{- range .Buckets}}
-  - entries: [{key: bucket, value: {{q .ID}}}{{if .ByClient}}, {key: remote_address}{{end}}]
+  - entries: [{key: bucket, value: {{q .ID}}}{{if .ByClient}}, {key: ipv4_in_ipv6}, {key: masked_remote_address}{{end}}]
     token_bucket: {max_tokens: {{.MaxTokens}}, tokens_per_fill: {{.TokensPerFill}}, fill_interval: {{.FillInterval}}}
 {{- end}}

@@ -468,7 +468,8 @@ error_page 429 = @pf_429$pf_429_kind;
 A zone's key is a constant for `by: all`, the peer's address, `$binary_remote_addr`, for `by: client` under
 `client_address: connection`, and under `forwarded` the client `proxyfile.js` reads as Envoy reads it: the last
 `X-Forwarded-For` entry when it is an IPv4 or IPv6 address, an IPv6 address compared by its value, and the peer
-otherwise, so an entry with a port, in brackets, with a leading zero or with a zone counts as the peer. The rate is
+otherwise, so an entry with a port, in brackets, with a leading zero or with a zone counts as the peer. Each is a whole
+address, an IPv6 one too, where the Envoy output counts an IPv6 client by its /64 network. The rate is
 `<r>r/s` when `requests` in `per` make a whole number a second, and `<m>r/m` when they make a whole number a minute.
 nginx admits one request and then up to `burst` more at once with `nodelay`, so its `burst` is `requests` plus `burst`
 less one, and a zone that has been quiet admits the `requests + burst` a full bucket of the Envoy output holds.
@@ -494,21 +495,23 @@ Measured on nginx 1.30.6 and 1.31.8 beside Envoy 1.40.2, these are the same:
   key](#what-nginx-writes-with-no-key)). Both close the connection after every HTTP/1.1 request over the limit with a
   body, a gRPC call and a Connect call among them, framed by its length or chunked or waiting on `Expect`, and keep it
   after one with none.
-- The client under `forwarded` was the same in every form measured: the last entry of two, spaces or a tab around it, a
-  port, two spellings of one IPv6 address, IPv4 in IPv6, a value that is no address, an empty value, a trailing comma,
-  a leading zero, brackets, a zone and `1.2.3`. A second `X-Forwarded-For` line is answered `400`, as the request
-  line's row declares.
+- The client's address under `forwarded` was read alike in every form measured: the last entry of two, spaces or a tab
+  around it, a port, two spellings of one IPv6 address, IPv4 in IPv6, a value that is no address, an empty value, a
+  trailing comma, a leading zero, brackets, a zone and `1.2.3`. A second `X-Forwarded-For` line is answered `400`, as
+  the request line's row declares.
 
-nginx is stricter in two ways, each declared on the row of its key in
+nginx differs on two keys, each declared on its row in
 [Portability](portability.md#support-by-proxy-from-the-generators) in these words, for an entry of `routes` and for its
 rpc entry alike:
 
 - **`routes[].rate_limit.per`**: a rate a minute is kept in thousandths of a request a second, rounded down, so 1 a
   minute refills every 62.5 s where the Envoy output refills every 60 s (nginx refused at 62.1 s and admitted at
   63.3 s).
-- **`routes[].rate_limit.by`**: each limited route remembers about 120,000 clients in up to 16 MiB of shared memory,
-  where the Envoy output remembers 65,536, so a client is forgotten later. The zone takes its pages of shared memory as
-  clients arrive.
+- **`routes[].rate_limit.by`**: an IPv6 client is counted by its whole address, where the Envoy output counts its /64
+  network; each limited route remembers about 120,000 clients in up to 16 MiB of shared memory, where the Envoy output
+  remembers 65,536, so a client is forgotten later. The first is on [the list of ways nginx is less
+  strict](#where-nginx-is-less-strict-than-the-envoy-output). The zone takes its pages of shared memory as clients
+  arrive.
 
 A zone is named by its number and the kind of its key, `pf_rl_<n>_all`, `pf_rl_<n>_peer` or `pf_rl_<n>_client`,
 because nginx refuses a reload that gives a zone another key and keeps the old configuration running with one line in
@@ -2185,5 +2188,6 @@ ends, sends a service or a client what the Envoy output would not, or leaves out
 - **a request whose client closes its connection during the check can still reach the service**: When a client closes its connection while its check is asked, with a close, a reset or a half-close, and the check then allows the request, nginx can still send the request to the service, where the Envoy output ends the request when its client goes and sends the service nothing. Of 30 clients, one after another, that each sent a request and closed 50 ms into a check that allowed it after 300 ms, the service received 16 to 21 `GET` requests and 17 to 29 `POST` requests with their bodies, 12 and 17 after a reset and 17 and 23 after a half-close, once nginx had served other requests to it and so held idle connections to it; from a just-started nginx it received none, and through the Envoy output none in any round. `proxy_ignore_client_abort` is off, nginx's default.
 - **under forwarded, an x-forwarded-proto that is neither http nor https is told to the check as it arrived**: With `client_address: forwarded` and `auth.send_request: true`, a request sent over plain HTTP with `X-Forwarded-Proto: ftp`, such as `GET /products/1 HTTP/1.1`, is told `x-forwarded-proto: ftp` in the request to the check, where the Envoy output tells the check `http`, the connection's scheme. Both send the service `X-Forwarded-Proto: ftp`. nginx tells the check the header's value as it arrived, whatever it holds, so a check that builds a URL from the scheme it is told reads the word of the client, or of the proxy in front. Under `connection` both tell the check and the service the connection's scheme.
 - **a retried request or call is sent again at once and with no limit on retries at the same time**: A call whose first connection was refused is sent to the next backend at once, where the Envoy output waits 25 ms, and every such call is retried, where the Envoy output retries at most 3 at the same time and fails the others. A request of a retried route is retried at once and with no limit too: at 1,000 requests a second for 60 s, each first try refused, nginx served every one of the 60,000 or 60,001 requests on a second try in each of ten runs, where the Envoy output served 13,452 to 13,765 and answered the others 502, and nginx's 99th percentile was 0.49 ms on 1.30.6 and 0.45 ms on 1.31.8, where the Envoy output's was 24.4 ms (the medians of four and five runs on mains power; measured on nginx 1.30.6 and 1.31.8 beside Envoy 1.40.2).
+- **an IPv6 client that changes its address inside its /64 network gets a new count**: With `by: client`, on a route or on the rpc entry, nginx counts an IPv6 client by its whole address, so one that spent its limit is served again from another address of its /64 network, where the Envoy output counts the network and answers `429`: under a limit of 2 requests a minute, `2001:db8:0:1::2` was served after `2001:db8:0:1::1` had spent both.
 - **a chunked answer its service cuts short writes no upstream-failure line**: A service that closes its connection after the first chunk of a chunked `200` answer reaches the client as it does through the Envoy output, which then writes the request line with the flag `UPE`, whatever `log` says, and a `gateway_upstream_failure` line; nginx writes no upstream-failure line, and the request line only when `log` takes the request by its status or its share: nginx records the answer as complete, and with no content-length there is no length to compare the bytes it received to. An answer cut short before its content-length is logged as the Envoy output logs it.
 <!-- /keys -->

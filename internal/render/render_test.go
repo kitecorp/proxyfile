@@ -794,11 +794,16 @@ typed_config:
     - metadata: {descriptor_key: bucket, metadata_key: {key: proxyfile.rate_limit, path: [{key: all}]}, source: ROUTE_ENTRY}
   - actions:
     - metadata: {descriptor_key: bucket, metadata_key: {key: proxyfile.rate_limit, path: [{key: client}]}, source: ROUTE_ENTRY}
-    - remote_address: {}
+    - remote_address_match: {descriptor_key: ipv4_in_ipv6, descriptor_value: none, address_matcher: {ranges: [{address_prefix: "::ffff:0:0", prefix_len: 96}], invert_match: true}}
+    - masked_remote_address: {v4_prefix_mask_len: 32, v6_prefix_mask_len: 64}
+  - actions:
+    - metadata: {descriptor_key: bucket, metadata_key: {key: proxyfile.rate_limit, path: [{key: client}]}, source: ROUTE_ENTRY}
+    - remote_address_match: {descriptor_key: ipv4_in_ipv6, descriptor_value: "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%", address_matcher: {ranges: [{address_prefix: "::ffff:0:0", prefix_len: 96}]}}
+    - masked_remote_address: {v4_prefix_mask_len: 32, v6_prefix_mask_len: 64}
   descriptors:
   - entries: [{key: bucket, value: rpc}]
     token_bucket: {max_tokens: 100, tokens_per_fill: 100, fill_interval: 1s}
-  - entries: [{key: bucket, value: login}, {key: remote_address}]
+  - entries: [{key: bucket, value: login}, {key: ipv4_in_ipv6}, {key: masked_remote_address}]
     token_bucket: {max_tokens: 10, tokens_per_fill: 5, fill_interval: 60s}
 `},
 		{name: "limited, an RPC route's bucket", dir: "limited/yaml", at: slices.Concat(routes, []any{2, "metadata"}),
@@ -1140,6 +1145,8 @@ routes:
 	jwtAtAnAddress := strings.Replace(jwtByURL, "https://login.example.com/.well-known/jwks.json", "https://10.0.3.50:8443/jwks.json", 1)
 	// limitedWithJWT is limitedWithAuth with a token verified as well as the check.
 	limitedWithJWT := strings.Replace(limitedWithAuth, "when_unavailable: deny}", "when_unavailable: deny, jwt: {issuer: i, audiences: [a], keys: /k.json}}", 1)
+	// limitedForAll is limitedWithAuth with every limit counting its clients together.
+	limitedForAll := strings.NewReplacer("per: 1m}", "per: 1m, by: all}", "burst: 50}", "burst: 50, by: all}").Replace(limitedWithAuth)
 	// limiter is the rate limit filter's typed_config in limitedWithAuth: the fifth filter, after CORS and before the
 	// check.
 	limiter := slices.Concat(manager, []any{"http_filters", 4, "typed_config"})
@@ -1496,16 +1503,29 @@ typed_config:
   - metadata: {descriptor_key: bucket, metadata_key: {key: edge.rate_limit, path: [{key: all}]}, source: ROUTE_ENTRY}
 - actions:
   - metadata: {descriptor_key: bucket, metadata_key: {key: edge.rate_limit, path: [{key: client}]}, source: ROUTE_ENTRY}
-  - remote_address: {}
+  - remote_address_match: {descriptor_key: ipv4_in_ipv6, descriptor_value: none, address_matcher: {ranges: [{address_prefix: "::ffff:0:0", prefix_len: 96}], invert_match: true}}
+  - masked_remote_address: {v4_prefix_mask_len: 32, v6_prefix_mask_len: 64}
+- actions:
+  - metadata: {descriptor_key: bucket, metadata_key: {key: edge.rate_limit, path: [{key: client}]}, source: ROUTE_ENTRY}
+  - remote_address_match: {descriptor_key: ipv4_in_ipv6, descriptor_value: "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%", address_matcher: {ranges: [{address_prefix: "::ffff:0:0", prefix_len: 96}]}}
+  - masked_remote_address: {v4_prefix_mask_len: 32, v6_prefix_mask_len: 64}
 `},
 		// One bucket for each limited entry of routes, in the written order, whatever the number of environments.
 		{name: "rate limits with auth, one bucket list", proxyfile: limitedWithAuth, at: slices.Concat(limiter, []any{"descriptors"}), want: `
 - entries: [{key: bucket, value: rpc}]
   token_bucket: {max_tokens: 40, tokens_per_fill: 40, fill_interval: 1s}
-- entries: [{key: bucket, value: login}, {key: remote_address}]
+- entries: [{key: bucket, value: login}, {key: ipv4_in_ipv6}, {key: masked_remote_address}]
   token_bucket: {max_tokens: 5, tokens_per_fill: 5, fill_interval: 60s}
-- entries: [{key: bucket, value: shop}, {key: remote_address}]
+- entries: [{key: bucket, value: shop}, {key: ipv4_in_ipv6}, {key: masked_remote_address}]
   token_bucket: {max_tokens: 150, tokens_per_fill: 100, fill_interval: 1s}
+`},
+		// A file with no limit by client is written as 2.6.0 wrote it, with no action that needs Envoy 1.38.
+		{name: "rate limits by all alone", proxyfile: limitedForAll, at: slices.Concat(limiter, []any{"rate_limits"}), want: `
+- actions:
+  - metadata: {descriptor_key: bucket, metadata_key: {key: edge.rate_limit, path: [{key: all}]}, source: ROUTE_ENTRY}
+- actions:
+  - metadata: {descriptor_key: bucket, metadata_key: {key: edge.rate_limit, path: [{key: client}]}, source: ROUTE_ENTRY}
+  - remote_address: {}
 `},
 		{name: "rate limits with auth, an RPC route", proxyfile: limitedWithAuth,
 			at:   slices.Concat(manager, []any{"route_config", "virtual_hosts", 0, "routes", 1, "metadata"}),

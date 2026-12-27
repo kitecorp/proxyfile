@@ -25,8 +25,9 @@ import (
 // asked, is the conformance battery's scenario "an origin no list holds" (conformance/scenarios_test.go), run on
 // Envoy 1.40.2: this test holds the file's parts, the battery what they do.
 func TestAskUnlisted(t *testing.T) {
-	// Without the key a file renders the bytes it rendered before the key existed: examples/full's YAML form, every key
-	// but a few, as the base of this change rendered it. -update never rewrites these two files, where it rewrites
+	// Without the key a file renders the bytes it rendered before the key existed, but for the lines that count a client
+	// of a rate limit by client: examples/full's YAML form, every key but a few, as the version before the key rendered
+	// it, with those lines as they are written now. -update never rewrites these two files, where it rewrites
 	// examples/full once the example takes the key.
 	t.Run("without the key, the file renders the bytes it rendered before the key", func(t *testing.T) {
 		dir := t.TempDir()

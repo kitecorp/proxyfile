@@ -298,3 +298,12 @@ services](origins.md#an-environment-that-serves-only-some-services)), and `heade
 its requests ([Headers an environment writes](origins.md#headers-an-environment-writes)). A file that writes neither
 renders byte for byte as 2.5.0 renders it, for each target, and so does its RPC table. `--target nginx` and
 `--target haproxy` refuse a file that writes one, naming the key where it is written.
+
+## After 2.6.0
+
+Render an Envoy file again after the upgrade when it writes a `rate_limit` that counts by client (`by: client`, the
+default): an IPv6 client is counted by its /64 network, where 2.6.0 counted each of its addresses on its own, and an
+IPv4 client by its address, as before ([Rate limits](routes.md#rate-limits)). The new file needs Envoy 1.38 or later,
+where 2.6.0's loads in Envoy 1.37 too ([Defaults](defaults.md)). Until such a file is rendered again, `proxyfile check`
+reports its 2.6.0 output as different. Every other file, one whose limits are all `by: all` among them, renders byte for
+byte as 2.6.0 renders it, for each target, and so does its RPC table. No key is new.

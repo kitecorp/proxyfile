@@ -107,11 +107,16 @@ static_resources:
                 - metadata: {descriptor_key: bucket, metadata_key: {key: "proxyfile.rate_limit", path: [{key: all}]}, source: ROUTE_ENTRY}
               - actions:
                 - metadata: {descriptor_key: bucket, metadata_key: {key: "proxyfile.rate_limit", path: [{key: client}]}, source: ROUTE_ENTRY}
-                - remote_address: {}
+                - remote_address_match: {descriptor_key: ipv4_in_ipv6, descriptor_value: none, address_matcher: {ranges: [{address_prefix: "::ffff:0:0", prefix_len: 96}], invert_match: true}}
+                - masked_remote_address: {v4_prefix_mask_len: 32, v6_prefix_mask_len: 64}
+              - actions:
+                - metadata: {descriptor_key: bucket, metadata_key: {key: "proxyfile.rate_limit", path: [{key: client}]}, source: ROUTE_ENTRY}
+                - remote_address_match: {descriptor_key: ipv4_in_ipv6, descriptor_value: "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%", address_matcher: {ranges: [{address_prefix: "::ffff:0:0", prefix_len: 96}]}}
+                - masked_remote_address: {v4_prefix_mask_len: 32, v6_prefix_mask_len: 64}
               descriptors:
               - entries: [{key: bucket, value: "rpc"}]
                 token_bucket: {max_tokens: 100, tokens_per_fill: 100, fill_interval: 1s}
-              - entries: [{key: bucket, value: "login"}, {key: remote_address}]
+              - entries: [{key: bucket, value: "login"}, {key: ipv4_in_ipv6}, {key: masked_remote_address}]
                 token_bucket: {max_tokens: 10, tokens_per_fill: 5, fill_interval: 60s}
           - name: envoy.filters.http.lua
             disabled: true

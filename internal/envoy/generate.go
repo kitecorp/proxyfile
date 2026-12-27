@@ -184,9 +184,10 @@ func Generate(in generator.Input) ([]generator.File, error) {
 		virtualHosts = append(virtualHosts, b.fill("virtual-host.yaml", virtualHost(environment, in.Origins.CORS),
 			splice{"routes", sequence(slices.Concat([]*yaml.Node{first}, routes)...)}))
 	}
-	written := generator.WrittenHeaders(in.Origins)
+	written, buckets := generator.WrittenHeaders(in.Origins), generator.Buckets(g)
 	filterValues := data{"Namespace": g.Envoy.Namespace, "Check": check(in), "JWT": jwt(g), "Script": connectStatus,
-		"RateLimitNamespace": rateLimitNamespace(g.Envoy.Namespace), "Buckets": generator.Buckets(g), "Written": written}
+		"RateLimitNamespace": rateLimitNamespace(g.Envoy.Namespace), "Buckets": buckets, "Written": written,
+		"LimitsClients": slices.ContainsFunc(buckets, func(bucket generator.Bucket) bool { return bucket.ByClient })}
 	var filters []*yaml.Node
 	// The router is written in every file and marked, so a limit always finds its place.
 	limit := requestLimits(in)
