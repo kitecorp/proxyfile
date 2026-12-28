@@ -126,6 +126,9 @@ func TestReadProblems(t *testing.T) {
 			want: []string{`g.yaml:3:44: service "web": the address "fd00:0::1" is written twice in addresses (the first on line 3)`}},
 		{name: "an address twice, once as an IPv4-mapped IPv6 address", document: b.Replaced(3, 3, `  web: {http: 3000, addresses: ["10.0.0.2", "::ffff:10.0.0.2"]}`),
 			want: []string{`g.yaml:3:45: service "web": the address "::ffff:10.0.0.2" is written twice in addresses (the first on line 3)`}},
+		// Envoy holds the budget and what comes back to it as a uint32 each.
+		{name: "held bodies above Envoy's largest bucket", document: b.Inserted(8, "envoy: {held_bodies: {size: 4194304KiB, refill: 4GiB, time: 60s}}"),
+			want: []string{`g.yaml:8:29: envoy.held_bodies.size must be at most 4194303KiB`, `g.yaml:8:49: envoy.held_bodies.refill must be at most 4194303KiB`}},
 		{name: "resolver not an IP address", document: b.Inserted(8, "dns: {resolver: ns.example}"),
 			want: []string{`g.yaml:8:17: "resolver" must be an IP address with an optional port, such as 10.0.0.2:53`}},
 		{name: "balance hash without hash", document: b.Replaced(3, 3, `  web: {http: 3000, balance: hash}`),

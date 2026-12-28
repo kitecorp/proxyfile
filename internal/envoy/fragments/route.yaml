@@ -7,7 +7,8 @@
 # auth.ask (ext_authz.proto, ExtAuthzPerRoute.disabled), and such a route carries no action. A filter the gateway does
 # not have takes no entry. A limited route also carries its bucket under the rate-limit namespace
 # (filter-local-ratelimit.yaml), so a route with auth off and a limit carries its bucket alone, and a route with neither
-# carries no metadata. With OpenTelemetry the decorator names the route's span after the route, where Envoy's own name
+# carries no metadata. A route the budget of held bodies covers names there what it can hold (filter-held-bodies.yaml).
+# With OpenTelemetry the decorator names the route's span after the route, where Envoy's own name
 # is ingress (measured on Envoy 1.40.2). propagate: false keeps the name out of the answer: with Envoy's default of true
 # every response carries the route's name in x-envoy-decorator-operation (measured on Envoy 1.40.2). With X-Ray or no
 # tracing a route carries none.
@@ -15,7 +16,8 @@
 # A route with max_request_bytes turns on, for itself alone, the buffer filter the listener's list writes as disabled,
 # with a BufferPerRoute that holds the limit as written (filter-buffer.yaml): a plain route's body carries no gRPC
 # prefix. It refuses no form of request beyond the 413 of a larger body. The proxy decodes no body, so the filter counts
-# a compressed body as it is sent, and the service receives it so.
+# a compressed body as it is sent, and the service receives it so. A route the budget of held bodies covers also keeps
+# its timeouts.request through an entry of its own (route-held-timeout.yaml).
 name: {{q .Name}}
 match: {
 {{- if eq .Match "prefix"}}prefix: {{q .Value}}
@@ -24,10 +26,12 @@ match: {
 {{- end}}
 {{- with .Method}}, headers: [{name: ":method", string_match: {exact: {{q .}}}}]{{end -}}
 }
-{{- if or .Metadata .RateLimit}}
+{{- if or .Metadata .RateLimit .Held}}
 metadata: {filter_metadata: { {{- if .Metadata}}{{q .Namespace}}: {action: ""}{{end}}
 {{- if and .Metadata .RateLimit}}, {{end}}
-{{- with .RateLimit}}{{q .Namespace}}: { {{- .By}}: {{q .ID}}}{{end -}}
+{{- with .RateLimit}}{{q .Namespace}}: { {{- .By}}: {{q .ID}}}{{end}}
+{{- if and .Held (or .Metadata .RateLimit)}}, {{end}}
+{{- with .Held}}{{q .Namespace}}: { {{- .Key}}: held}{{end -}}
 }}
 {{- end}}
 {{- with .Decorator}}
@@ -40,6 +44,9 @@ typed_per_filter_config:
   envoy.filters.http.buffer:
     "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
     buffer: {max_request_bytes: {{.}}}
+{{- end}}
+{{- if .Held}}
+  held_bodies_timeout: $held_timeout
 {{- end}}
 {{- if .AuthOff}}
 {{- if .JWT}}

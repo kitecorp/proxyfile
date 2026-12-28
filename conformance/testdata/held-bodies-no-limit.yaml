@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schema/proxyfile.schema.json
+# The conformance battery's file for the budget of envoy.held_bodies on a method that writes no max_request_bytes, which
+# the Connect bridge makes Envoy hold whole: 16 MiB, the least the generator takes with such a method and what one call
+# with no length is charged. It differs from held-bodies.yaml in two more things its rows read: the local environment
+# puts an origin no list holds to the stub's origin check, so the budget comes before CORS, and timeouts.request is none,
+# so the budget's time is the one limit on a silent service. It runs the scenario held bodies with no limit alone, and
+# only Envoy's entry runs it.
+listen: 10000
+admin: 9901
+services:
+  shop: {http: 8080, grpc: 8081, addresses: ["10.0.1.11", "10.0.1.12"]}
+  accounts: {http: 7070}
+timeouts: {request: none}
+origins:
+  local:
+    hosts: [127.0.0.1, localhost]
+    origins: ["http://shop.example.com:8080"]
+    ask_unlisted: accounts /auth/origin
+    question: browser-origin
+routes:
+  - {name: held, prefix: /held/, to: shop, max_request_bytes: 65536}
+  - rpc: {to: {"example.shop.*": shop}}
+rpc:
+  methods:
+    - {service: example.shop.v1.CartService, method: GetCart}
+envoy:
+  connect_bridge: true
+  held_bodies: {size: 16MiB, refill: 1KiB, time: 4s}

@@ -28,7 +28,8 @@ what that is.
   action first appears in Envoy 1.38.0 (`route_components.proto` does not hold it at v1.37.11). Measured with
   `envoy --mode validate` in the official images, such a file loads in Envoy 1.38.0, 1.38.9 and 1.40.2, and Envoy
   1.37.11 refuses it with `no such field: 'remote_address_match'`; a file whose limits are all `by: all` holds no such
-  action and loads in all four.
+  action and loads in all four. `envoy.held_bodies` counts clients with the same action, so a file in which it covers a
+  route needs Envoy 1.38 too; that file was loaded in 1.40.2 alone.
 - **The client's address** is `forwarded` without `tls` and `connection` with it, when `client_address` is not
   written. With `forwarded` (`use_remote_address: false`) a proxy stands in front: `X-Forwarded-For` passes as it came,
   `X-Forwarded-Proto` is kept when present, and with no trusted hops Envoy takes the last `X-Forwarded-For` entry, the
@@ -69,12 +70,12 @@ what that is.
   1.40.2 and 1.33.14. The route does not turn `auth` off, so the token filter and the check still run before its
   `400`.
 - **WebSocket is the one upgrade passed on.** Envoy answers any other `Upgrade` to a route with `403` and an empty
-  body.
+  body, and a WebSocket too on a route [`envoy.held_bodies`](envoy.md#envoyheld_bodies) covers.
 - **A service that cannot be reached answers `502` with an empty body**, where Envoy's own answer is a `503` or a `502`
   with a body that describes the failure.
 - **A Connect call over a rate limit gets the Connect error `resource_exhausted`**, a `429` with a JSON body, where
   Envoy's own `429` is plain text, which a Connect client reads as `unavailable`. It is written with a `rate_limit`
-  ([Rate limits](routes.md#rate-limits)).
+  ([Rate limits](routes.md#rate-limits)) and with an `envoy.held_bodies` that covers a route.
 - **A check's 2xx other than `200` is answered `403`**, with `auth.ask`. Only `200` lets a request through, so the
   client never receives a success for a request that did not reach the service
   ([`auth`](auth.md#a-check-that-answers-another-2xx)).
@@ -86,8 +87,9 @@ what that is.
   client must not be able to forge what the gateway asks the check, what the check says, what the token says or which
   environment a request came to. With `tracing` (or `envoy.tracing`), `x-envoy-downstream-service-cluster` and
   `x-envoy-downstream-service-node` are removed after those, and with `otel`, `x-envoy-decorator-operation` last, which
-  a client could otherwise use to rename the span; each unless an entry before it covers it. A header an environment
-  writes is removed from the request's trailers too, by the header mutation filter.
+  a client could otherwise use to rename the span; each unless an entry before it covers it. With `envoy.held_bodies`
+  the two marks `x-gateway-body` and `x-gateway-protocol` are removed the same way, and then written by Envoy. A header
+  an environment writes is removed from the request's trailers too, by the header mutation filter.
 - **No `tracing` and no `envoy.tracing`: no tracer.** [Tracing](tracing.md) says what the key writes.
 - **No `auth.send_request`: the check sees the path of `ask` only.** [What the check is
   told](auth.md#what-the-check-is-told) says what the key adds.
@@ -115,7 +117,8 @@ what that is.
 - **Route metadata.** With `auth.ask`, a plain route carries an empty action under `envoy.namespace`, and an RPC route
   carries its method's action. A route with `auth: off` carries none. The auth-unavailable log line reads it. A limited
   route also carries its bucket under `<envoy.namespace>.rate_limit`, which the rate limit filter reads, so a route with
-  `auth: off` and a limit carries its bucket alone.
+  `auth: off` and a limit carries its bucket alone. A route `envoy.held_bodies` covers also carries what it can hold
+  under `<envoy.namespace>.held_bodies`.
 - **Three kinds of JSON log line on standard output.** The request log has the fields `time`, `route`, `host`, `method`,
   `protocol`, `status`, `flags`, `details`, `duration_ms`, `upstream_ms`, `bytes_in`, `bytes_out`, `upstream` and
   `request_id`, and with `auth.ask` also `authz_us`, how long the check took (`null` when none ran). The upstream
@@ -133,7 +136,9 @@ what that is.
   verified before the check is asked. With a method or a plain route that writes `max_request_bytes`, the buffer
   filter is listed among them right before the first of the origin checks, the token filter and the auth check the
   file writes, or, when it writes none, right before the Connect bridge, or the router without one
-  ([Before the filters that wait](limits.md#before-the-filters-that-wait)).
+  ([Before the filters that wait](limits.md#before-the-filters-that-wait)). The budget of `envoy.held_bodies` is right
+  before the buffer filter, or in that place in a file without one, and the filter that keeps `timeouts.request` on the
+  routes it covers is right before the router.
 
 ## Fixed names
 
@@ -148,8 +153,10 @@ runtime value, for example, looks it up by its key.
 | `gateway.request_log.min_status` | The runtime key for the lowest status that is always logged, written with `log`. Its default comes from `log.status_from`. |
 | `gateway.request_log.sample` | The runtime key for the share of other requests that is logged, written with `log`. Its default comes from `log.sample`. |
 | `gateway.local_reply.origin_refused_status` | The runtime key for the status the `Invalid CORS request` answer is matched on. Its default is `403`. |
-| `gateway.local_reply.rate_limited_status` | The runtime key for the status the Connect answer to a call over a rate limit is matched on, written with a `rate_limit`. Its default is `429`. |
+| `gateway.local_reply.rate_limited_status` | The runtime key for the status the Connect answer to a call over a rate limit is matched on, written with a `rate_limit` or `envoy.held_bodies`. Its default is `429`. |
 | `rate_limit` | The rate limit filter's `stat_prefix`, written with a `rate_limit`. |
+| `held_bodies` | The name and `stat_prefix` of the filter that keeps the budget of `envoy.held_bodies`. |
+| `held_bodies_timeout` | The name of the filter that keeps `timeouts.request` on the routes `envoy.held_bodies` covers, off for every other route. It writes `x-envoy-upstream-rq-timeout-ms`, in place of any value a client sent, for Envoy's router, which removes it: no service receives it. |
 | `otel_collector` | The cluster of the tracing endpoint, written with the `otel` provider. |
 | `jwks` | The cluster of the keys URL's host, written when `auth.jwt.keys` is an https URL. |
 | `browser-origins` | The RBAC policy of each virtual host that admits a request with no `Origin`, and one from an origin the environment's hosts, `origins` or `patterns` admit. |
@@ -157,6 +164,7 @@ runtime value, for example, looks it up by its key.
 | `admitted-by-the-check` | The second RBAC policy of the virtual host of such an environment, which admits a request only when the environment's check answered `200`. |
 | `x-gateway-action`, `x-gateway-reports` | The question headers of an RPC route, read by the auth check. |
 | `x-gateway-question` | The question `origins.<environment name>.question` sends the environment's check. |
+| `x-gateway-body`, `x-gateway-protocol` | The marks of `envoy.held_bodies`: a chunked body's `transfer-encoding`, and the request's protocol. No service receives them. |
 | `x-gateway-timeout-ms` | The check's deadline in milliseconds. |
 
 One line of the generated file is meant for a tool to switch by editing the file as text: the default of the auth check.

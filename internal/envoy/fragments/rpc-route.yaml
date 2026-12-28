@@ -2,15 +2,16 @@
 # (/<package>.<Service>/<Method>). Its metadata (rpc-route-metadata.yaml) keeps the action for the auth-unavailable log
 # line and, with a rate limit on the rpc entry, the entry's bucket; its header_mutation entry (rpc-route-question.yaml)
 # asks the auth check the method's action and reports through the x-gateway- headers. Both are filled once for the
-# method and spliced in, as $metadata and $question, here and in each route that refuses a form of call to a method
-# with a limit, so those routes carry the same. With envoy.connect_bridge, each turns on the bridge, which turns the
-# call into gRPC before the router, and the Lua filter that sets Connect's current status on the bridge's errors: a
+# method and spliced in, as $metadata and $question, here and in each route that refuses a form of call to a method with
+# a limit, so those routes carry the same. With envoy.connect_bridge, each turns on the bridge, which turns the call
+# into gRPC before the router, and the Lua filter that sets Connect's current status on the bridge's errors: a
 # FilterConfig entry turns on, for its route, a filter the listener's list writes as disabled (Envoy 1.40.2,
 # http_filters.rst, "Disabled flag based route filter chain"). A method with max_request_bytes turns on the buffer
 # filter the same way, with a BufferPerRoute that holds the method's limit and the 5 bytes of the gRPC prefix
 # (filter-buffer.yaml), and the five routes before its own refuse a GET (rpc-route-get.yaml), a request whose path
-# carries a query (rpc-route-query.yaml) and a compressed request (rpc-route-compressed.yaml). Without the bridge or a
-# limit a route with no question carries no typed_per_filter_config at all, so a file without the key renders as
+# carries a query (rpc-route-query.yaml) and a compressed request (rpc-route-compressed.yaml). A route the budget of
+# held bodies covers keeps its timeouts.request through one more entry (route-held-timeout.yaml). Without the bridge or
+# a limit a route with no question carries no typed_per_filter_config at all, so a file without the key renders as
 # before it. With OpenTelemetry the decorator names the route's span after the route, where Envoy's own name is ingress
 # (measured on Envoy 1.40.2). propagate: false keeps the name out of the answer: with Envoy's default of true every
 # response carries the route's name in x-envoy-decorator-operation (measured on Envoy 1.40.2). With X-Ray or no tracing
@@ -29,7 +30,10 @@
 {{- if or .Question .Bridge .Limit}}
   typed_per_filter_config: {
 {{- with .Limit}}
-    envoy.filters.http.buffer: {"@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute, buffer: {max_request_bytes: {{.}}}}{{if or $.Question $.Bridge}},{{end}}
+    envoy.filters.http.buffer: {"@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute, buffer: {max_request_bytes: {{.}}}}{{if or $.Held $.Question $.Bridge}},{{end}}
+{{- end}}
+{{- if .Held}}
+    held_bodies_timeout: $held_timeout{{if or .Question .Bridge}},{{end}}
 {{- end}}
 {{- if .Question}}
     envoy.filters.http.header_mutation: $question{{if .Bridge}},{{end}}

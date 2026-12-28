@@ -161,8 +161,8 @@ func runFile(t *testing.T, tg target, f file, config string, lock func(*testing.
 				if !e.overlap {
 					continue
 				}
-				if e.refusing != "" || e.settle > 0 || e.flood != nil || e.holds != nil || e.repeat > 0 || e.streams > 0 || e.refill > 0 {
-					panic(fmt.Sprintf("exchange %q overlaps the rows in sequence with a refused backend, a settle, a flood, holds, a repeat, streams or a refill", e.name))
+				if e.refusing != "" || e.settle > 0 || e.flood != nil || e.holds != nil || e.repeat > 0 || e.streams > 0 || e.refill > 0 || e.before != nil {
+					panic(fmt.Sprintf("exchange %q overlaps the rows in sequence with a refused backend, a settle, a flood, holds, a repeat, streams, a refill or requests before it", e.name))
 				}
 				t.Run(e.name, func(t *testing.T) {
 					l := literalFor(e, tg.name, f.label)
@@ -212,6 +212,12 @@ func runFile(t *testing.T, tg target, f file, config string, lock func(*testing.
 						differences = sendHolds(w, e, l, t.Logf)
 					case e.streams > 0:
 						differences = sendStreams(w, e, l)
+					case e.before != nil:
+						var end func() []string
+						if differences, end = sendBefore(w, e.before); differences == nil {
+							differences = sendRepeated(w, e, l, &requests)
+						}
+						differences = append(differences, end()...)
 					default:
 						differences = sendRepeated(w, e, l, &requests)
 					}
@@ -535,6 +541,51 @@ func sendRepeated(w *world, e exchange, l literal, requests *[]sentRequest) []st
 		differences = append(differences, fmt.Sprintf("the %d requests took %s", count, time.Since(start).Round(time.Millisecond)))
 	}
 	return differences
+}
+
+// sendBefore sends the requests b asks for and returns each way their answers differ from what b wants, and end, which
+// ends those b leaves unfinished and returns the same of them: the row calls it once its own request is answered.
+func sendBefore(w *world, b *before) (differences []string, end func() []string) {
+	differ := func(i int, format string, args ...any) string {
+		return fmt.Sprintf("request %d before the row's: %s", i, fmt.Sprintf(format, args...))
+	}
+	judge := func(i int, got result) []string {
+		switch {
+		case got.unread != "":
+			return []string{differ(i, "%s", got.unread)}
+		case got.err != nil:
+			return []string{differ(i, "error: %v", got.err)}
+		case got.status != b.status:
+			return []string{differ(i, "got %d, want %d", got.status, b.status)}
+		}
+		return nil
+	}
+	var open []*openRequest
+	for i := 1; i <= b.requests; i++ {
+		if !b.unfinished {
+			differences = append(differences, judge(i, w.send(b.send))...)
+			continue
+		}
+		o, err := w.openUnfinished(b.send)
+		if err != nil {
+			differences = append(differences, differ(i, "error: %v", err))
+			continue
+		}
+		open = append(open, o)
+	}
+	return differences, func() []string {
+		var ended []string
+		for i, o := range open {
+			switch {
+			case !o.unanswered():
+				ended = append(ended, differ(i+1, "answered or closed before it was finished"))
+			case b.status != 0:
+				ended = append(ended, judge(i+1, o.finish())...)
+			}
+			o.conn.Close()
+		}
+		return ended
+	}
 }
 
 // sendStreams sends e's request e.streams times at once over HTTP/2, request i with i=<i> as its query, on a client of

@@ -211,7 +211,7 @@
     },
     "envoy": {
       "additionalProperties": false,
-      "description": "The settings only the Envoy generator reads: the namespace of the gateway's metadata, its heap budget, how many clients a rate limit remembers, the old place of tracing and the Connect bridge.",
+      "description": "The settings only the Envoy generator reads: the namespace of the gateway's metadata, its heap budget, how many clients a rate limit remembers, the request bodies one client can make the gateway hold, the old place of tracing and the Connect bridge.",
       "properties": {
         "connect_bridge": {
           "description": "true turns each Connect call on an RPC route into gRPC for the service, and the answer back into Connect; false routes gRPC calls alone. true when not written.",
@@ -221,6 +221,33 @@
           "description": "The heap budget: the gateway shrinks its heap at 90% of it and refuses new requests at 98%.",
           "pattern": "^[1-9][0-9]*(KiB|MiB|GiB)$",
           "type": "string"
+        },
+        "held_bodies": {
+          "additionalProperties": false,
+          "description": "A budget of request-body bytes for each client, and a deadline, on the routes that hold whole bodies: those with max_request_bytes, and every RPC route when connect_bridge is on.",
+          "properties": {
+            "refill": {
+              "description": "The bytes that come back to a client's budget each second.",
+              "pattern": "^[1-9][0-9]*(KiB|MiB|GiB)$",
+              "type": "string"
+            },
+            "size": {
+              "description": "The budget: the most bytes one client can take at once.",
+              "pattern": "^[1-9][0-9]*(KiB|MiB|GiB)$",
+              "type": "string"
+            },
+            "time": {
+              "description": "How long a request on those routes may take, from its headers to the end of its answer; one that takes longer is ended.",
+              "pattern": "^[1-9][0-9]*(ms|s|m|h)$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "size",
+            "refill",
+            "time"
+          ],
+          "type": "object"
         },
         "namespace": {
           "description": "The namespace of the gateway's own metadata, which the routes and the request log use; proxyfile when not written.",

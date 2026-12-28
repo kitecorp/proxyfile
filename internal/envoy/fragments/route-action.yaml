@@ -20,11 +20,22 @@
 # all answered 200 for every balance, random still failed 3 of 1000. At 20, by that halving, fewer than one in a
 # million fail with random, and 5000 requests for each balance were all answered by the other backend. A pick costs no
 # request, only a draw or a step in memory, and only a retry that picks a backend already tried makes another.
+#
+# A route the budget of held bodies covers (envoy.held_bodies) ends a request HeldTime after its headers, whatever its
+# progress, where the idle timeout restarts on every byte: 408 while its body is unfinished, 504 once it waits for the
+# service, and grpc-status 4 for a gRPC call (measured on Envoy 1.40.2). It is the route's max_stream_duration, with
+# which the router no longer reads timeout (router.cc, finalTimeout), so such a route is given timeouts.request in a
+# header too (filter-held-timeout.yaml); idle_timeout still ends a request (measured). Envoy writes the deadline as the
+# grpc-timeout a gRPC call's service receives. max_stream_duration alone would write itself over a caller's shorter one
+# (conn_manager_impl.cc, refreshDurationTimeout); with grpc_timeout_header_max the shorter of the two both ends the call
+# and is written (measured). Such a route refuses a WebSocket with 403: an upgrade declares no length, yet the filters
+# hold what it sends, so it would pass the budget (measured on Envoy 1.40.2: 20 upgrades held 18.7 MiB).
 {cluster: {{q .Cluster}}
 {{- with .HostRewrite}}, host_rewrite_literal: {{q .}}{{end}}
 {{- with .PrefixRewrite}}, prefix_rewrite: {{q .}}{{end}}
 {{- with .Timeout}}, timeout: {{.}}{{end}}
 {{- with .IdleTimeout}}, idle_timeout: {{.}}{{end}}
+{{- with .HeldTime}}, max_stream_duration: {max_stream_duration: {{.}}, grpc_timeout_header_max: {{.}}}, upgrade_configs: [{upgrade_type: websocket, enabled: false}]{{end}}
 {{- with .Retries}}, retry_policy: {retry_on: "connect-failure,reset-before-request", num_retries: {{.}},
   retry_host_predicate: [{name: envoy.retry_host_predicates.previous_hosts,
     typed_config: {"@type": type.googleapis.com/envoy.extensions.retry.host.previous_hosts.v3.PreviousHostsPredicate}}],

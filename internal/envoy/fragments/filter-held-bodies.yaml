@@ -1,0 +1,61 @@
+# The budget of request-body bytes one client may make Envoy hold (envoy.held_bodies), right before the buffer filter,
+# or where that filter would be in a file without a request limit (generate.go, httpFilters). It charges a request
+# before any of its body is held, so a client over its budget is answered 429 at once.
+#
+# One bucket for each client, shared by every covered route. A covered route's metadata names, under the held-bodies
+# namespace, how much of a body it can hold, and only the charges written for that key apply to it (held.go, charges);
+# a route without the metadata is never charged. Every charge gives the same descriptor, bucket held and held body, so
+# all of them take from the one bucket. The client's two entries are those of filter-local-ratelimit.yaml, which says
+# why there are two and why they need Envoy 1.38, so both filters count the same clients.
+#
+# A charge is a fixed number wherever the declared length is not a safe one. Envoy ignores a formatted charge above
+# 1000000000 and lets the request through for free (ratelimit_config.cc), so a length above the most the route holds
+# takes that most. A chunked body has no length and Envoy removes transfer-encoding before the filters
+# (conn_manager_utility.cc), so the listener marks it first, with the request's protocol (listener.yaml).
+#
+# Measured on Envoy 1.40.2: the declared bytes are charged, the charge is taken before the body is read, and a client
+# can neither set nor hide a mark. The filters' names are unique in the listener's list, so this second rate limit
+# filter has a name of its own.
+name: held_bodies
+typed_config:
+  "@type": type.googleapis.com/envoy.extensions.filters.http.local_ratelimit.v3.LocalRateLimit
+  stat_prefix: held_bodies
+  # In block style for the reason filter-local-ratelimit.yaml gives.
+  filter_enabled:
+    default_value:
+      numerator: 100
+      denominator: HUNDRED
+  filter_enforced:
+    default_value:
+      numerator: 100
+      denominator: HUNDRED
+  rate_limited_as_resource_exhausted: true
+  always_consume_default_token_bucket: false
+  max_dynamic_descriptors: {{.Clients}}
+  rate_limits:
+{{- define "request"}}
+    - metadata: {descriptor_key: bucket, metadata_key: {key: {{q .Namespace}}, path: [{key: {{.Key}}}]}, source: ROUTE_ENTRY}
+    - header_value_match: {descriptor_key: held, descriptor_value: body, headers: [
+{{- range $i, $header := .Headers}}{{if $i}}, {{end}}{name: {{q .Name}}
+{{- if .Exact}}, string_match: {exact: {{q .Exact}}}{{else if .End}}, range_match: {start: {{.Start}}, end: {{.End}}}{{else}}, present_match: true{{end}}
+{{- if .Invert}}, invert_match: true{{if .Exact}}, treat_missing_header_as_empty: true{{end}}{{end}}}
+{{- end}}]}
+{{- end}}
+{{- define "hits"}}
+    hits_addend: {{if .Bytes}}{number: {{.Bytes}}}{{else}}{format: "%REQ(content-length)%"}{{end}}
+{{- end}}
+{{- range .Charges}}
+  - actions:
+{{- template "request" .}}
+    - remote_address_match: {descriptor_key: ipv4_in_ipv6, descriptor_value: none, address_matcher: {ranges: [{address_prefix: "::ffff:0:0", prefix_len: 96}], invert_match: true}}
+    - masked_remote_address: {v4_prefix_mask_len: 32, v6_prefix_mask_len: 64}
+{{- template "hits" .}}
+  - actions:
+{{- template "request" .}}
+    - remote_address_match: {descriptor_key: ipv4_in_ipv6, descriptor_value: "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%", address_matcher: {ranges: [{address_prefix: "::ffff:0:0", prefix_len: 96}]}}
+    - masked_remote_address: {v4_prefix_mask_len: 32, v6_prefix_mask_len: 64}
+{{- template "hits" .}}
+{{- end}}
+  descriptors:
+  - entries: [{key: bucket, value: held}, {key: held, value: body}, {key: ipv4_in_ipv6}, {key: masked_remote_address}]
+    token_bucket: {max_tokens: {{.Size}}, tokens_per_fill: {{.Refill}}, fill_interval: 1s}

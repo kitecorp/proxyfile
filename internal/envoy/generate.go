@@ -39,12 +39,15 @@ var connectStatus string
 // check, and the headers an environment writes on its requests), the check of each environment that writes ask_unlisted,
 // the RBAC refusal of a foreign browser origin, CORS, the rate limit (with a rate_limit), the token filter (with
 // auth.jwt), ext_authz (with auth.ask), the Lua filter that corrects the status of the bridge's errors (with
-// envoy.connect_bridge), the Connect-gRPC bridge (with envoy.connect_bridge), the router. The buffer filter, which
+// envoy.connect_bridge), the Connect-gRPC bridge (with envoy.connect_bridge), the filter that keeps timeouts.request on
+// the routes the budget of held bodies covers (with envoy.held_bodies), the router. The buffer filter, which
 // holds a request to its route's limit (with a method or a plain route that writes max_request_bytes), is listed among
 // them right before the first filter the gateway writes that afterBuffer marks. What that place costs, on a route with
 // a limit: the filters after it see a request only once its body is whole, so ext_authz is asked after the body arrived
 // and a request a later filter refuses is read whole first; with ask_unlisted, a request over the buffer filter's value
-// is answered before the rate limit counts it and with no CORS headers (filter-buffer.yaml).
+// is answered before the rate limit counts it and with no CORS headers (filter-buffer.yaml). The budget of held bodies
+// (envoy.held_bodies) is listed right before the buffer filter, or in its place when no route has a limit, so a request
+// is charged before anything holds its body (filter-held-bodies.yaml).
 // An origin no list holds is put to its environment's check before RBAC, which reads the check's answer; the check is
 // written once for the environment and turned on by its virtual host, never once for each route
 // (filter-unlisted-origin.yaml). A foreign origin is refused before ext_authz could call the check; a browser's
@@ -66,10 +69,10 @@ var httpFilters = []struct {
 	// request over the value its route gives the buffer filter is answered before any of them is asked about it, and its
 	// service receives none of it (a Connect call the bridge converts 1 to 5 bytes over its method's limit is within that
 	// value, filter-buffer.yaml). The token filter is marked whatever its keys, so a file that moves its keys from a file
-	// to a URL moves no filter. The bridge and the router are marked too, as the buffer filter comes before both in every
-	// file: the bridge removes the connect-protocol-version header the Connect answer to a refused call is matched on
-	// (connect_grpc_bridge/filter.cc), and the router sends the request on. So a file that writes none of the three keeps
-	// the place 2.4.0 wrote: right before the bridge, or before the router without one.
+	// to a URL moves no filter. The bridge, the timeout filter and the router are marked too, as the buffer filter comes
+	// before them in every file: the bridge removes the connect-protocol-version header the Connect answer to a refused
+	// call is matched on (connect_grpc_bridge/filter.cc), and the router sends the request on. So a file that writes none
+	// of the three keeps the place 2.4.0 wrote: right before the bridge, or before the router without one.
 	afterBuffer bool
 }{
 	{fragment: "filter-set-metadata.yaml", copies: once(hasAuth)},
@@ -82,6 +85,7 @@ var httpFilters = []struct {
 	{fragment: "filter-ext-authz.yaml", copies: once(hasAuth), afterBuffer: true},
 	{fragment: "filter-lua.yaml", copies: once(hasBridge)},
 	{fragment: "filter-connect-bridge.yaml", copies: once(hasBridge), afterBuffer: true},
+	{fragment: "filter-held-timeout.yaml", copies: heldTimeouts, afterBuffer: true},
 	{fragment: "filter-router.yaml", copies: once(always), afterBuffer: true},
 }
 
@@ -145,10 +149,14 @@ func requestLimit(r rpc.Route) int64 {
 }
 
 // Generate returns the whole envoy.yaml as the one file, the configuration: Envoy loads no other file proxyfile
-// writes. Its error means a fragment did not fill or parse: a bug, never a problem in the input, which earlier stages
-// have refused.
+// writes. A generator.Refused is an envoy.held_bodies the file's routes cannot be counted with (heldBodies); any other
+// error means a fragment did not fill or parse: a bug, never a problem in the input, which earlier stages have refused.
 func Generate(in generator.Input) ([]generator.File, error) {
 	g := in.Gateway
+	held, err := heldBodies(in)
+	if err != nil {
+		return nil, err
+	}
 	var b builder
 	var clusters []*yaml.Node
 	for _, service := range g.Services {
@@ -191,9 +199,13 @@ func Generate(in generator.Input) ([]generator.File, error) {
 		"LimitsClients": slices.ContainsFunc(buckets, func(bucket generator.Bucket) bool { return bucket.ByClient })}
 	var filters []*yaml.Node
 	// The router is written in every file and marked, so a limit always finds its place.
-	limit := requestLimits(in)
+	limit, charged := requestLimits(in), false
 	for _, filter := range httpFilters {
 		copies := filter.copies(in, filterValues)
+		if held != nil && filter.afterBuffer && len(copies) > 0 && !charged {
+			filters = append(filters, b.fill("filter-held-bodies.yaml", held))
+			charged = true
+		}
 		if limit != nil && filter.afterBuffer && len(copies) > 0 {
 			filters = append(filters, b.fill("filter-buffer.yaml", limit))
 			limit = nil
@@ -208,6 +220,9 @@ func Generate(in generator.Input) ([]generator.File, error) {
 	}
 	if g.Auth != nil {
 		logs = append(logs, b.fill("log-auth-unavailable.yaml", data{"Namespace": g.Envoy.Namespace}))
+	}
+	if held != nil {
+		written = slices.Concat(written, heldMarks)
 	}
 	removed := generator.RemovedFromClients(g, written...)
 	listenerSplices := []splice{
@@ -234,7 +249,9 @@ func Generate(in generator.Input) ([]generator.File, error) {
 		// Only connection takes the peer of the connection, so a Gateway built with the zero value renders 2.0's false.
 		"RemoteAddress": g.ClientAddress == model.ClientConnection,
 		"TLS":           g.TLS != nil,
-		"RateLimit":     hasRateLimit(g),
+		// Both rate limit filters answer 429, which a Connect client reads right only as the Connect error.
+		"RateLimit": hasRateLimit(g) || held != nil,
+		"Held":      held != nil,
 	}, listenerSplices...)
 	root := b.fill("bootstrap.yaml", data{"Admin": g.Admin, "Heap": g.Envoy.Heap, "Connections": g.Limits.Connections},
 		splice{"listener", sequence(listener)}, splice{"clusters", sequence(clusters...)})
@@ -358,7 +375,9 @@ func (b *builder) routes(in generator.Input) []*yaml.Node {
 			routes = append(routes, b.rpcRoutes(g, &route, in.RPC)...)
 			continue
 		}
-		service := g.Service(route.To.Value)
+		service, held := g.Service(route.To.Value), routeHolding(g, &route)
+		splices := append(b.heldTimeout(g, held),
+			splice{"action", b.action(g, service, model.HTTP, route.Rewrite, route.Retries, held)})
 		routes = append(routes, b.fill("route.yaml", data{
 			"Name":      route.Name.Value,
 			"Match":     string(route.Match),
@@ -374,7 +393,8 @@ func (b *builder) routes(in generator.Input) []*yaml.Node {
 			"Decorator": decorator(g, route.Name.Value),
 			// A plain route's body carries no gRPC prefix, so its limit is written as the file writes it.
 			"Limit": route.MaxRequestBytes,
-		}, splice{"action", b.action(g, service, model.HTTP, route.Rewrite, route.Retries)}))
+			"Held":  heldMetadata(g, held),
+		}, splices...))
 	}
 	return routes
 }
@@ -388,7 +408,9 @@ func (b *builder) rpcRoutes(g *model.Gateway, entry *model.Route, methods []rpc.
 	var routes []*yaml.Node
 	for _, r := range methods {
 		limit := requestLimit(r)
-		carried, splices := b.carried(g, r, routeLimit(g, entry))
+		// The routes that refuse a form of call answer it themselves and hold no body for a service, so the budget covers
+		// the method's own route alone.
+		carried, splices := b.carried(g, r, routeLimit(g, entry), nil)
 		if limit > 0 {
 			refusal := data{"Name": r.Name, "Path": r.Path(), "Metadata": carried["Metadata"],
 				"Question": carried["Question"]}
@@ -399,6 +421,10 @@ func (b *builder) rpcRoutes(g *model.Gateway, entry *model.Route, methods []rpc.
 				routes = append(routes, b.fill("rpc-route-compressed.yaml", refusal, splices...))
 			}
 		}
+		held := rpcHolding(g, r)
+		carried, splices = b.carried(g, r, routeLimit(g, entry), heldMetadata(g, held))
+		splices = append(splices, b.heldTimeout(g, held)...)
+		splices = append(splices, splice{"action", b.action(g, r.Target, model.GRPC, nil, entry.RPC.Retries, held)})
 		routes = append(routes, b.fill("rpc-route.yaml", data{
 			"Name":      r.Name,
 			"Path":      r.Path(),
@@ -407,7 +433,8 @@ func (b *builder) rpcRoutes(g *model.Gateway, entry *model.Route, methods []rpc.
 			"Bridge":    g.Envoy.ConnectBridge,
 			"Decorator": decorator(g, r.Name),
 			"Limit":     limit,
-		}, append([]splice{{"action", b.action(g, r.Target, model.GRPC, nil, entry.RPC.Retries)}}, splices...)...))
+			"Held":      held.covered(),
+		}, splices...))
 	}
 	return routes
 }
@@ -424,11 +451,12 @@ func served(methods []rpc.Route, services []model.Text) []rpc.Route {
 // picks the rpc entry's bucket by, given bucket, and the auth-unavailable log line reads the action from; and the
 // header_mutation entry (rpc-route-question.yaml), which asks the auth check the method's action and reports. Its data
 // says which of the two a route holds, Metadata and Question, and its splices give each one held. A refused call is so
-// counted and asked about as the method's own call is, and only the answer differs.
-func (b *builder) carried(g *model.Gateway, r rpc.Route, bucket data) (data, []splice) {
+// counted and asked about as the method's own call is, and only the answer differs. held, the metadata the budget of
+// held bodies charges by, is given for the method's own route alone.
+func (b *builder) carried(g *model.Gateway, r rpc.Route, bucket, held data) (data, []splice) {
 	values := data{"Auth": g.Auth != nil, "Namespace": g.Envoy.Namespace, "Action": r.Action,
-		"Reports": strings.Join(r.Reports, ","), "RateLimit": bucket}
-	metadata, question := g.Auth != nil || bucket != nil, g.Auth != nil && (r.Action != "" || len(r.Reports) > 0)
+		"Reports": strings.Join(r.Reports, ","), "RateLimit": bucket, "Held": held}
+	metadata, question := g.Auth != nil || bucket != nil || held != nil, g.Auth != nil && (r.Action != "" || len(r.Reports) > 0)
 	var splices []splice
 	if metadata {
 		splices = append(splices, splice{"metadata", b.fill("rpc-route-metadata.yaml", values)})
@@ -480,9 +508,14 @@ func routeLimit(g *model.Gateway, route *model.Route) data {
 }
 
 // action is the part of a route both kinds share: the cluster it goes to, the Host and path it rewrites, and how
-// long and how often a request is tried.
+// long and how often a request is tried. On a route the budget of held bodies covers it is also the deadline of a
+// request and the refusal of a WebSocket (route-action.yaml).
 func (b *builder) action(g *model.Gateway, service *model.Service, protocol model.Protocol, rewrite *model.Text,
-	retries int64) *yaml.Node {
+	retries int64, held holding) *yaml.Node {
+	var heldTime string
+	if held.covered() {
+		heldTime = model.FormatSeconds(g.Envoy.HeldBodies.Time.Millis)
+	}
 	var prefixRewrite string
 	if rewrite != nil {
 		prefixRewrite = rewrite.Value
@@ -494,6 +527,7 @@ func (b *builder) action(g *model.Gateway, service *model.Service, protocol mode
 		"Timeout":       seconds(g.Timeouts.Request),
 		"IdleTimeout":   seconds(g.Timeouts.Idle),
 		"Retries":       retries,
+		"HeldTime":      heldTime,
 	})
 }
 

@@ -138,8 +138,34 @@ func (d *decoder) envoy(root *tree.Node) model.Envoy {
 		Namespace:        cmp.Or(n.GetText("namespace"), "proxyfile"),
 		Heap:             d.size(root, "envoy", "heap"),
 		RateLimitClients: cmp.Or(number(n.Get("rate_limit_clients")), defaultRateLimitClients),
+		HeldBodies:       d.heldBodies(root),
 		ConnectBridge:    n.GetText("connect_bridge") != "false",
 	}
+}
+
+// heldBodies reads envoy.held_bodies, nil when not written. The check has required its three keys. size and refill are
+// written to a token bucket's max_tokens and tokens_per_fill, each a uint32, so each is held to the largest whole KiB
+// below that.
+func (d *decoder) heldBodies(root *tree.Node) *model.HeldBodies {
+	entry := root.Get("envoy").Entry("held_bodies")
+	if entry == nil {
+		return nil
+	}
+	bytes := func(key string) model.Size {
+		size := d.size(root, "envoy", "held_bodies", key)
+		if size == nil {
+			return model.Size{}
+		}
+		if size.Bytes > largestBucketTokens {
+			d.Add(size.Pos, "envoy.held_bodies.%s must be at most %dKiB", key, largestBucketTokens>>10)
+		}
+		return *size
+	}
+	held := &model.HeldBodies{Size: bytes("size"), Refill: bytes("refill"), Pos: entry.KeyPos}
+	if time := d.time(root, "envoy", "held_bodies", "time"); time != nil {
+		held.Time = *time
+	}
+	return held
 }
 
 func (d *decoder) timeouts(root *tree.Node) model.Timeouts {
@@ -458,7 +484,8 @@ func (d *decoder) routes(n *tree.Node) []model.Route {
 }
 
 // The bucket holds requests + burst tokens, which the generator writes to the token bucket's max_tokens, a uint32 in
-// Envoy 1.40.2 (token_bucket.proto); the check holds each of the two alone to that limit.
+// Envoy 1.40.2 (token_bucket.proto); the check holds each of the two alone to that limit. envoy.held_bodies fills a
+// bucket of the same kind.
 const largestBucketTokens = math.MaxUint32
 
 // rateLimit reads a route's or the rpc entry's limit with the defaults the description's Docs name: no burst, and each

@@ -316,10 +316,14 @@ keeps 65,536, as 2.6.0 did. `--target nginx` and `--target haproxy` leave it as 
 
 ## After 2.7.0
 
+2.8 adds one key, `envoy.held_bodies`: a budget of request-body bytes for each client, and a deadline, on the routes
+where Envoy holds a body until it is whole ([`envoy`](envoy.md#envoyheld_bodies)). `--target nginx` and
+`--target haproxy` leave it as written, as they leave the rest of the `envoy` block.
+
 Render an nginx file again after the upgrade when it writes a `rate_limit` that counts by client (`by: client`, the
 default): an IPv6 client is counted by its /64 network, as the Envoy and HAProxy outputs count it, where 2.7.0 counted
 each of its addresses on its own, so the limit is stricter for IPv6 clients, and all the clients of one /64 network
 share one count. An IPv4 client is counted by its address, as before ([Rate limits](routes.md#rate-limits)). nginx takes
 the new file with a reload, and the counts of such a limit start again then. Until such a file is rendered again,
-`proxyfile check` reports its 2.7.0 output as different. Every other nginx file, one whose limits are all `by: all`
-among them, and every Envoy and HAProxy file render byte for byte as 2.7.0 renders them. No key is new.
+`proxyfile check` reports its 2.7.0 output as different. Every other file that does not write the new key, an nginx
+file whose limits are all `by: all` among them, renders byte for byte as 2.7.0 renders it, for each target.

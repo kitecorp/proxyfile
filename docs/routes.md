@@ -112,6 +112,8 @@ seconds.
 - Behind a translator that writes its IPv4 clients inside one IPv6 /64, such as `64:ff9b::203.0.113.7`, all of them
   share one bucket on every output. What counts as one client was measured on Envoy 1.40.2, HAProxy 3.4.7 and nginx
   1.31.8.
+- A limit counts requests, whatever their size. What one client's unfinished bodies may take of Envoy's heap is
+  [`envoy.held_bodies`](envoy.md#envoyheld_bodies).
 - An Envoy file with a limit by client needs Envoy 1.38 or later; `by: all` alone does not ask for it
   ([Defaults](defaults.md)).
 - A limit counts the requests its route matches, and only those. The route is matched on the normalised path, which

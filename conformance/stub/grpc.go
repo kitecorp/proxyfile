@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"time"
 )
 
 // grpc answers a unary gRPC call written by hand, which keeps the program on the standard library: a 5-byte frame
 // header (byte 0 for no compression, then the message length as a big-endian uint32), the message, and the
-// grpc-status trailer.
+// grpc-status trailer. A call that carries x-stub-delay is answered after that time, as a plain request is (reply).
 func (b *backend) grpc(w http.ResponseWriter, r *http.Request) {
 	// The answer depends only on the path and the headers, but the call is read to its end before the answer
 	// begins, as a gRPC server reads it. A call that carries x-stub-count-body gets the number of bytes it sent in
@@ -17,6 +18,9 @@ func (b *backend) grpc(w http.ResponseWriter, r *http.Request) {
 	sent, _ := io.Copy(io.Discard, r.Body)
 	attempt, ok := b.firstTry(w, r)
 	if !ok {
+		return
+	}
+	if delay, err := time.ParseDuration(r.Header.Get("x-stub-delay")); err == nil && !wait(r, delay) {
 		return
 	}
 	var message []byte

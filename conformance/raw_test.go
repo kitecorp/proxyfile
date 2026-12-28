@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,15 +68,8 @@ func (w *world) sendRaw(r request) result {
 		got.elapsed = time.Since(start)
 		return got
 	}
-	line := r.line
-	if line == "" {
-		line = r.method + " " + r.path + " HTTP/1.1"
-	}
 	var text strings.Builder
-	text.WriteString(line + "\r\nHost: " + r.host + "\r\n")
-	for _, name := range names {
-		text.WriteString(name + ": " + r.headers[name] + "\r\n")
-	}
+	text.WriteString(rawHead(r))
 	switch {
 	case r.body == "" && r.trailers == nil:
 		text.WriteString("\r\n")
@@ -126,6 +120,76 @@ func (w *world) sendRaw(r request) result {
 	second := readAnswer(reader, start)
 	second.first = got.status
 	return second
+}
+
+// rawHead is the request line of a raw HTTP/1.1 request and its headers in the order of their names, with no empty line
+// after them.
+func rawHead(r request) string {
+	line := r.line
+	if line == "" {
+		line = r.method + " " + r.path + " HTTP/1.1"
+	}
+	var text strings.Builder
+	text.WriteString(line + "\r\nHost: " + r.host + "\r\n")
+	for _, name := range slices.Sorted(maps.Keys(r.headers)) {
+		text.WriteString(name + ": " + r.headers[name] + "\r\n")
+	}
+	return text.String()
+}
+
+// openRequest is a raw HTTP/1.1 request left one byte short of its body on a connection of its own (openUnfinished).
+type openRequest struct {
+	conn   net.Conn
+	reader *bufio.Reader
+	last   string // the byte not sent
+}
+
+// openUnfinished sends r, a raw unframed http/1.1 request, but for the last byte of its body. It returns once the proxy
+// has taken the request: r asks for 100 Continue, which Envoy writes in the turn of its loop that runs the filters on the
+// headers, so once it is read the filters have seen the request, and a refusal by one of them is right behind it.
+func (w *world) openUnfinished(r request) (*openRequest, error) {
+	if r.proto != "http/1.1" || !r.raw || !r.unframed || r.body == "" || r.pause != 0 || r.halfClose || r.then != "" {
+		panic(fmt.Sprintf("the battery leaves a raw unframed http/1.1 request with a body unfinished, not %+v", r))
+	}
+	conn, err := w.dialRaw(r.proto, serverNameFor(r))
+	if err != nil {
+		return nil, err
+	}
+	open := &openRequest{conn: conn, reader: bufio.NewReader(conn), last: r.body[len(r.body)-1:]}
+	err = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	if err == nil {
+		_, err = io.WriteString(conn, rawHead(r)+"Expect: 100-continue\r\n\r\n")
+	}
+	if err == nil {
+		var resp *http.Response
+		if resp, err = http.ReadResponse(open.reader, nil); err == nil && resp.StatusCode != http.StatusContinue {
+			err = fmt.Errorf("answered %d, want 100 Continue", resp.StatusCode)
+		}
+	}
+	if err == nil {
+		_, err = io.WriteString(conn, r.body[:len(r.body)-1])
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return open, nil
+}
+
+// unanswered reports whether nothing more has come on the connection, neither an answer nor its end.
+func (o *openRequest) unanswered() bool {
+	o.conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	_, err := o.reader.Peek(1)
+	return errors.Is(err, os.ErrDeadlineExceeded)
+}
+
+// finish sends the byte left out and reads the answer.
+func (o *openRequest) finish() result {
+	o.conn.SetDeadline(time.Now().Add(20 * time.Second))
+	if _, err := io.WriteString(o.conn, o.last); err != nil {
+		return result{err: err}
+	}
+	return readAnswer(o.reader, time.Now())
 }
 
 // readAnswer reads an HTTP/1.1 answer from reader with net/http's reader, timed from start.
