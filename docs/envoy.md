@@ -67,11 +67,11 @@ envoy:
 ```
 
 `size` is the budget, `refill` what comes back to it each second, steadily, and `time` the longest a request may take.
-All three are required. One client's request bodies that Envoy has begun to read take at most about `size` and `refill`
-times `time` together, beside what Envoy itself uses for each request; keep that well inside `envoy.heap`. The budget is
-one for each client, shared by every covered route, and a client is what [`by: client`](routes.md#rate-limits) counts:
-an IPv4 address, or an IPv6 /64 network. A file with the key therefore needs Envoy 1.38 or later when it covers a route
-([Defaults](defaults.md)).
+All three are required. The requests of one client that Envoy holds at one time are charged at most about `size` and
+`refill` times `time` together. Keep that far inside `envoy.heap`: Envoy can keep many times as much memory for them,
+about 27 times in one of the measurements below. The budget is one for each client, shared by every covered route, and
+a client is what [`by: client`](routes.md#rate-limits) counts: an IPv4 address, or an IPv6 /64 network. A file with the
+key therefore needs Envoy 1.38 or later when it covers a route ([Defaults](defaults.md)).
 
 A request is charged once, before its body is read, and a request that ends early gets nothing back:
 
@@ -122,11 +122,28 @@ answer the same way, on a covered route and on another alike, so keep it longer 
 The gateway marks each request with `x-gateway-body` and `x-gateway-protocol` for the budget; a client's copies are
 removed, and no service receives either.
 
-The key bounds one client. It does not bound a sender with many addresses, the headers and connections a client holds,
-or a route the budget does not cover. Nor does it count what a client sends behind an HTTP/1.1 request that still waits
-for its answer: Envoy keeps up to about 1 MiB of it for each connection before it reads it as a request (measured on
-Envoy 1.40.2), and a file without the key does not count it either. `limits.connections` caps the connections of all
-clients together.
+The key counts each client on its own. It does not bound a sender with many addresses, the headers and connections a
+client holds, or a route the budget does not cover. Nor does it count what a client sends behind an HTTP/1.1 request
+that still waits for its answer: Envoy keeps up to about 1 MiB of it for each connection before it reads it as a request
+(measured on Envoy 1.40.2), and a file without the key does not count it either. `limits.connections` caps the
+connections of all clients together.
+
+Nor does the key bound Envoy's memory: it counts what each request is charged, and Envoy can keep many times as much.
+Measured on Envoy 1.40.2 over HTTP/1.1, not over HTTP/2, with one client that reached Envoy directly and stayed inside a
+`size` of 32 MiB, with 21 MiB of heap in use before it started:
+
+- **Each held request costs memory of its own.** About 3,900 requests, each on a connection of its own, that declared
+  8,192 bytes and sent 1 byte of them took the heap in use to 205 MiB: about 49 KiB a request, against a charge of
+  8 KiB. With 8,191 bytes of body sent it was the same, and with about 14 KB of headers on each as well about 98 KiB a
+  request.
+- **A body that arrives in pieces costs more than its length.** Over HTTP/1.1, with a body sent under a
+  `content-length`, Envoy keeps a 16 KiB block for each piece of 512 bytes or more that it reads, and merges smaller
+  ones. 32 unfinished bodies of 1 MiB took the heap in use to 151 MiB in pieces of 4,096 bytes, to 395 MiB in pieces of
+  1,400 and to 878 MiB in pieces of 600.
+
+Behind a proxy that holds each body until it is whole, and passes it on in large pieces, a client can neither make Envoy
+hold an unfinished body nor choose the size of the pieces it reads; that was not measured. Where clients reach Envoy
+directly, do not count on the key to keep one of them from filling `envoy.heap`.
 
 A file is refused when the budget cannot work on one of its routes: when `size` is below the most one request to the
 route is charged, as such a request would be answered `429` forever, so a file with the bridge on and a method without
