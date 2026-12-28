@@ -64,6 +64,9 @@ type exchange struct {
 	// once the rows in sequence are done (runFile): a row that waits for a proxy's timer, such as auth.timeout's, waits
 	// beside the others. It is for a row that sends one request, refuses no backend and floods nothing.
 	overlap bool
+	// before, when set, sends other requests before the row's own, and can leave them unfinished while it is answered
+	// (sendBefore).
+	before *before
 	// streams, when set, sends the row's request this many times at once over one HTTP/2 connection, each with its own
 	// number in its query, and wants each answer to be want with that number in place of {i} in its received values
 	// (sendStreams): each stream answered by its own check.
@@ -97,6 +100,19 @@ type holds struct {
 	head          string
 	settle        time.Duration
 	perConnection int64
+}
+
+// before is what a row sends before its own request: requests copies of send, one after the other. Each must be answered
+// status before the next goes out, so status also says that the proxy took every one of them.
+//
+// With unfinished, each is left open instead, on a connection of its own, one byte short of its body, until the row's
+// request is answered, and has had no answer until then. It then sends its last byte and must be answered status, or with
+// status 0 is closed unfinished, for a request whose declared length is never sent.
+type before struct {
+	requests   int
+	send       request
+	status     int
+	unfinished bool
 }
 
 // own is a target's own literal for a row, and difference the row of the support table (format.MatrixRows) whose

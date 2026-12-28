@@ -1,9 +1,11 @@
 # `limits`
 
 `limits` caps the gateway's connections and the header block of a request; [a method's request
-limit](#a-methods-request-limit) is written on the method, and [a route's](#a-routes-request-limit) on the route. A size
-is written as [the format](format.md#sizes-times-and-percentages) says, and [Defaults](defaults.md) says when the
-overload manager runs. The heap budget is [`envoy.heap`](envoy.md#envoyheap), because only Envoy's overload manager has one.
+limit](#a-methods-request-limit) is written on the method, and [a route's](#a-routes-request-limit) on the route. How
+many bytes of unfinished bodies one client can make Envoy hold on the routes with such a limit is
+[`envoy.held_bodies`](envoy.md#envoyheld_bodies). A size is written as [the
+format](format.md#sizes-times-and-percentages) says, and [Defaults](defaults.md) says when the overload manager runs.
+The heap budget is [`envoy.heap`](envoy.md#envoyheap), because only Envoy's overload manager has one.
 
 <!-- keys: limits -->
 | Key | Meaning | Rule | Class |
@@ -114,10 +116,22 @@ The filter holds a request until its body ends (`buffer_filter.cc` lines 69 to 7
 before then: a route whose service reads a body as it arrives, such as a long upload, gets it only once it is whole. A
 route with a limit carries no WebSocket: the filter waits for the end of a body, which an upgrade request does not send,
 so the upgrade is held and the service does not receive it (measured on Envoy 1.40.2: no answer within 6 s, where the
-same request to a route without the key reached the service at once). The filter adds `content-length` to a body sent
+same request to a route without the key reached the service at once); with `envoy.held_bodies` it is answered `403` at
+once. The filter adds `content-length` to a body sent
 without one (`buffer_filter.cc` lines 91 to 97), so the service sees one. Over HTTP/2, a body that arrives whole in the
 request's one DATA frame is passed on without being counted, as on a method's route
 ([A method's request limit](#a-methods-request-limit)).
+
+## Unfinished bodies
+
+A request limit bounds one body, not how many a client sends at once or how slowly. The filter holds each until it
+ends, and an idle timeout starts again on every byte. [`envoy.held_bodies`](envoy.md#envoyheld_bodies) bounds both: a
+budget of bytes for each client, shared by every method and route with a limit and, with the Connect bridge on, every
+other RPC route, and a deadline for their requests. It is charged right before the buffer filter, by the length a
+request declares, so a request over the budget is answered `429` before any of its body is held, whatever its size: one
+that is also over its route's limit gets the `429`, not the `413`. A request that declares no length, such as a native
+gRPC call or a chunked body, is charged the most its route can hold: over HTTP/2 that is 16 MiB a call on a method
+without `max_request_bytes`, so write one on the methods such clients call. The key is off when not written.
 
 ## Before the filters that wait
 
@@ -147,7 +161,9 @@ On a route with a limit, the filters after the buffer filter see a request only 
   Fetch standard, "CORS check"). In a file without `ask_unlisted` CORS comes first, and the `413` to an origin the file
   admits carries `access-control-allow-origin`, as the battery checks it on a route's limit.
 - A request without a body, a browser's preflight among them, passes the buffer filter at once (`buffer_filter.cc`
-  lines 52 to 55) and is answered as on a route without a limit.
+  lines 52 to 55) and is answered as on a route without a limit. A file with
+  [`envoy.held_bodies`](envoy.md#envoyheld_bodies) and `ask_unlisted` is the exception: there the budget charges the
+  preflight first and may refuse it.
 
 What a caller gets while a filter waits, as the conformance battery checks it on Envoy 1.40.2 with a method limited to
 2,048 bytes and the Connect bridge on, an auth check and an origin check that each answer after 200 ms, and a keys

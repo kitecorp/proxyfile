@@ -1,0 +1,9 @@
+# The entry of a route the budget of held bodies covers for the filter that keeps its timeouts.request
+# (filter-held-timeout.yaml), which it turns on for the route: the time in milliseconds, Envoy's default of 15 s when
+# the file writes none, and 0, which the router reads as no limit, for timeouts.request: none.
+{
+  "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute,
+  mutations: {request_mutations: [
+    {append: {header: {key: x-envoy-upstream-rq-timeout-ms, value: "{{.Millis}}"}, append_action: OVERWRITE_IF_EXISTS_OR_ADD}}
+  ]}
+}

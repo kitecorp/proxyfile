@@ -418,7 +418,7 @@ var Proxyfile = Field{
 // the file and heap under limits; the Moved of the root and of limits names each one's new place, so a 1.x file is
 // refused with it. 1.x also read tracing at the top, and from 2.1 tracing is read there again, as a key every proxy
 // carries; envoy.tracing, where 2.0 read it, stays its old place.
-var envoyField = Field{Name: "envoy", Doc: "The settings only the Envoy generator reads: the namespace of the gateway's metadata, its heap budget, how many clients a rate limit remembers, the old place of tracing and the Connect bridge.",
+var envoyField = Field{Name: "envoy", Doc: "The settings only the Envoy generator reads: the namespace of the gateway's metadata, its heap budget, how many clients a rate limit remembers, the request bodies one client can make the gateway hold, the old place of tracing and the Connect bridge.",
 	Kind: Map, Class: "envoy", Fields: []Field{
 		{Name: "namespace", Doc: "The namespace of the gateway's own metadata, which the routes and the request log use; proxyfile when not written.",
 			Kind: Text, Pattern: `^[a-z][a-z0-9._-]*$`, Expect: "lower-case letters, digits, dots, - and _, starting with a letter"},
@@ -426,7 +426,18 @@ var envoyField = Field{Name: "envoy", Doc: "The settings only the Envoy generato
 			Kind: Text, Pattern: model.SizePattern, Expect: sizeExpect},
 		{Name: "rate_limit_clients", Doc: "How many clients each limited route with by: client remembers; past it, the client seen longest ago is forgotten and starts again with a full bucket. 65536 when not written.",
 			Kind: Int, Min: 1, Max: largestUint32,
-			Rule: "It changes no answer in a file with no limit by client."},
+			Rule: "It also bounds the clients `held_bodies` remembers. It changes no answer in a file with neither a limit by client nor `held_bodies`."},
+		{Name: "held_bodies", Doc: "A budget of request-body bytes for each client, and a deadline, on the routes that hold whole bodies: those with max_request_bytes, and every RPC route when connect_bridge is on.",
+			Kind: Map, Rule: "No budget and no deadline when not written. A request over the budget is answered `429` before its body is read; see docs/envoy.md. " +
+				"It changes no answer in a file with no such route.", Fields: []Field{
+				{Name: "size", Doc: "The budget: the most bytes one client can take at once.",
+					Kind: Text, Required: true, Pattern: model.SizePattern, Expect: "a size such as 32MiB",
+					Rule: "At most `4194303KiB`, and at least the most one request to a route it covers is charged."},
+				{Name: "refill", Doc: "The bytes that come back to a client's budget each second.",
+					Kind: Text, Required: true, Pattern: model.SizePattern, Expect: "a size such as 256KiB", Rule: "At most `4194303KiB`."},
+				{Name: "time", Doc: "How long a request on those routes may take, from its headers to the end of its answer; one that takes longer is ended.",
+					Kind: Text, Required: true, Pattern: model.TimePattern, Expect: "a time such as 60s", Rule: "`none` is not accepted. `timeouts.request` still holds on those routes, and the one reached first ends the request."},
+			}},
 		envoyTracingField,
 		{Name: "connect_bridge", Doc: "true turns each Connect call on an RPC route into gRPC for the service, and the answer back into Connect; false routes gRPC calls alone. true when not written.",
 			Kind: Bool, Rule: "`false` also leaves out the Lua filter that corrects the status of the bridge's errors."},

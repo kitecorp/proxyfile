@@ -1,11 +1,12 @@
 # `envoy`
 
 The `envoy` block holds the keys only the Envoy generator reads: the namespace of the gateway's metadata, its heap
-budget, how many clients a rate limit remembers, the old place of tracing and the Connect bridge. nginx and HAProxy have
-nothing that matches them ([Portability](portability.md)), so a file written for one of those leaves the block out, and
-a file written for several proxies keeps it beside their blocks. A render for another proxy reads none of the block and
-refuses none of it: `namespace`, `heap`, `rate_limit_clients`, `connect_bridge` and `envoy.tracing` are left as written,
-so one file carries Envoy's settings beside another proxy's. Tracing for every proxy is the core key `tracing`; tracing
+budget, how many clients a rate limit remembers, the request bodies one client can make the gateway hold, the old place
+of tracing and the Connect bridge. nginx and HAProxy have nothing that matches them ([Portability](portability.md)), so
+a file written for one of those leaves the block out, and a file written for several proxies keeps it beside their
+blocks. A render for another proxy reads none of the block and refuses none of it: `namespace`, `heap`,
+`rate_limit_clients`, `held_bodies`, `connect_bridge` and `envoy.tracing` are left as written, so one file carries
+Envoy's settings beside another proxy's. Tracing for every proxy is the core key `tracing`; tracing
 written at `envoy.tracing`, its old place, is Envoy's alone. proxyfile 1.x read `namespace` and `tracing` at the top of
 the file and `heap` under `limits`; from 2.1 `tracing` is read at the top again.
 
@@ -19,7 +20,8 @@ envoy:
 
 The namespace of the gateway's own metadata: the metadata of each route the auth check applies to, and the flag the
 auth-unavailable log line reads. It is `proxyfile` when not written. A limited route's bucket is under
-`<namespace>.rate_limit` ([Rate limits](routes.md#rate-limits)). [Defaults](defaults.md#fixed-names) lists the names
+`<namespace>.rate_limit` ([Rate limits](routes.md#rate-limits)), and what a route `held_bodies` covers can hold under
+`<namespace>.held_bodies`. [Defaults](defaults.md#fixed-names) lists the names
 that never follow it.
 
 ## `envoy.heap`
@@ -33,7 +35,8 @@ says how often the overload manager checks.
 How many clients the gateway remembers for each route, or rpc entry, whose `rate_limit` counts `by: client`: a whole
 number from 1 to 4294967295, the range Envoy takes, and 65,536 when not written. Past it, the client seen longest ago is
 forgotten and starts again with a full bucket. A smaller number saves heap, which matters beside a small `envoy.heap`.
-In a file with no limit by client the key is accepted and changes no answer.
+The budget of [`envoy.held_bodies`](#envoyheld_bodies) remembers as many, in one table for all its routes. In a file
+with neither a limit by client nor that budget the key is accepted and changes no answer.
 
 A wrong number does harm both ways, each measured on Envoy 1.40.2:
 
@@ -46,6 +49,90 @@ A wrong number does harm both ways, each measured on Envoy 1.40.2:
   the cost of one client, added up over the limited routes, well inside `envoy.heap`.
 
 [Rate limits](routes.md#rate-limits) gives the time a bucket takes to refill and the measured cost of one client.
+
+## `envoy.held_bodies`
+
+On some routes Envoy holds a request's body until it is whole: those with `max_request_bytes`
+([a method's](limits.md#a-methods-request-limit) or [a route's](limits.md#a-routes-request-limit)), and every RPC route
+when `connect_bridge` is on. Without this key nothing bounds how many unfinished bodies one client can make Envoy hold,
+or for how long: a `rate_limit` counts requests, not bytes, and `timeouts.idle` starts again on every byte.
+`held_bodies` gives each client a budget of bytes on those routes, and their requests a deadline:
+
+```yaml
+envoy:
+  held_bodies:
+    size: 32MiB
+    refill: 256KiB
+    time: 60s
+```
+
+`size` is the budget, `refill` what comes back to it each second, steadily, and `time` the longest a request may take.
+All three are required. One client's request bodies that Envoy has begun to read take at most about `size` and `refill`
+times `time` together, beside what Envoy itself uses for each request; keep that well inside `envoy.heap`. The budget is
+one for each client, shared by every covered route, and a client is what [`by: client`](routes.md#rate-limits) counts:
+an IPv4 address, or an IPv6 /64 network. A file with the key therefore needs Envoy 1.38 or later when it covers a route
+([Defaults](defaults.md)).
+
+A request is charged once, before its body is read, and a request that ends early gets nothing back:
+
+| Request to a covered route | Charge |
+|---|---|
+| No body, or one that declares up to 8 KiB | 8 KiB |
+| Declares more than 8 KiB | the declared length, and at most the most the route holds |
+| A chunked body, or an HTTP/2 request with no `content-length` | the most the route holds |
+
+The most a route holds is its `max_request_bytes`, with the 5 bytes of the gRPC prefix on a method's route, and never
+counted below 8 KiB. An RPC route without a limit, which the bridge covers, holds what Envoy's own limits allow: 1 MiB
+over HTTP/1.1 and 16 MiB over HTTP/2 (Envoy's defaults, measured on Envoy 1.40.2). A native gRPC call declares no
+length, so on such a route each one is charged 16 MiB; write `max_request_bytes` on the methods native clients call. An
+HTTP/2 request without a body and without a length, such as a `GET`, is charged the most too, because its headers do not
+say that no body follows. A browser's preflight over HTTP/2 is such a request. In a file with `ask_unlisted` the budget
+comes before CORS, so each such preflight to a covered route is charged the most the route holds, and a preflight over
+the budget gets a `429` without CORS headers, which makes the browser block the call. In such a file write
+`max_request_bytes` on the methods browsers call, and a `size` that leaves room for their preflights. In a file without
+`ask_unlisted` CORS comes first and answers the preflight, so the budget does not see it.
+
+What a client gets, measured on Envoy 1.40.2:
+
+- **Over the budget**: Envoy's own `429` with the body `local_rate_limited`, at once, and `grpc-status` 8 for a gRPC
+  call. The connection is closed when the request had a body. A Connect call gets the Connect error
+  `resource_exhausted`, as over a [rate limit](routes.md#rate-limits). In a file with `ask_unlisted` the budget comes
+  before CORS, so this `429` carries no CORS headers and a browser's script gets a network error in its place, as with
+  the `413` there ([Before the filters that wait](limits.md#before-the-filters-that-wait)). In a file without
+  `ask_unlisted` CORS comes first, as for that `413`.
+- **Past `time`**, counted from the request's headers and whatever its progress: `408` while the body is unfinished,
+  `504` when the service has not answered, and `grpc-status` 4 for a gRPC call.
+- **`timeouts.request`** holds as on any other route: counted from the end of the request, 15 s when not written, and
+  answered `504`, or `grpc-status` 14 for a gRPC call. Whichever of it, `time` and `timeouts.idle` is reached first ends
+  the request. With `timeouts.request: 2s` and `time: 4s`, a request to a service that never answered ended at 2 s, on a
+  covered route and on another alike, and one whose body never ended was answered `408` at 4 s. So `time` has to leave
+  room for the body to arrive and for the service to answer; with `timeouts.request: none` it is the only limit on a
+  silent service.
+- **A gRPC caller's own deadline** is kept when it is the shorter one: the call ends at its `grpc-timeout`, with
+  `grpc-status` 4, when that comes before both limits above. The service receives the shorter of the caller's
+  `grpc-timeout` and `time`, and `time` when the caller sent none. A Connect call ends at the two limits above whatever
+  its `connect-timeout-ms`, which the bridge passes on to the service as it came, longer than them or not; the service
+  receives no deadline from a Connect call without one.
+- **A WebSocket upgrade** to a covered route: `403`. It declares no length, so it would pass the budget.
+
+An answer that has started is cut at `time` too: the client gets status 200, then the connection ends before the body
+does. So do not write the key in a file whose covered RPC methods stream for longer. `timeouts.request` cuts a started
+answer the same way, on a covered route and on another alike, so keep it longer than such a method streams.
+
+The gateway marks each request with `x-gateway-body` and `x-gateway-protocol` for the budget; a client's copies are
+removed, and no service receives either.
+
+The key bounds one client. It does not bound a sender with many addresses, the headers and connections a client holds,
+or a route the budget does not cover. Nor does it count what a client sends behind an HTTP/1.1 request that still waits
+for its answer: Envoy keeps up to about 1 MiB of it for each connection before it reads it as a request (measured on
+Envoy 1.40.2), and a file without the key does not count it either. `limits.connections` caps the connections of all
+clients together.
+
+A file is refused when the budget cannot work on one of its routes: when `size` is below the most one request to the
+route is charged, as such a request would be answered `429` forever, so a file with the bridge on and a method without
+`max_request_bytes` needs `16MiB` or more; and when the most one request to the route is charged, its
+`max_request_bytes` with the 5 bytes of the gRPC prefix on a method, is above 1,000,000,000 bytes, the largest charge
+Envoy takes. In a file with no covered route the key is accepted and changes no answer.
 
 ## `envoy.connect_bridge`
 
@@ -65,10 +152,14 @@ example at this place. [Tracing](tracing.md) says what each key does.
 <!-- keys: envoy -->
 | Key | Meaning | Rule | Class |
 |---|---|---|---|
-| `envoy` | The settings only the Envoy generator reads: the namespace of the gateway's metadata, its heap budget, how many clients a rate limit remembers, the old place of tracing and the Connect bridge. | A mapping. | envoy |
+| `envoy` | The settings only the Envoy generator reads: the namespace of the gateway's metadata, its heap budget, how many clients a rate limit remembers, the request bodies one client can make the gateway hold, the old place of tracing and the Connect bridge. | A mapping. | envoy |
 | `envoy.namespace` | The namespace of the gateway's own metadata, which the routes and the request log use; proxyfile when not written. | Lower-case letters, digits, dots, - and \_, starting with a letter. | envoy |
 | `envoy.heap` | The heap budget: the gateway shrinks its heap at 90% of it and refuses new requests at 98%. | A size such as 192MiB. | envoy |
-| `envoy.rate_limit_clients` | How many clients each limited route with by: client remembers; past it, the client seen longest ago is forgotten and starts again with a full bucket. 65536 when not written. | A whole number from 1 to 4294967295. It changes no answer in a file with no limit by client. | envoy |
+| `envoy.rate_limit_clients` | How many clients each limited route with by: client remembers; past it, the client seen longest ago is forgotten and starts again with a full bucket. 65536 when not written. | A whole number from 1 to 4294967295. It also bounds the clients `held_bodies` remembers. It changes no answer in a file with neither a limit by client nor `held_bodies`. | envoy |
+| `envoy.held_bodies` | A budget of request-body bytes for each client, and a deadline, on the routes that hold whole bodies: those with max\_request\_bytes, and every RPC route when connect\_bridge is on. | A mapping. No budget and no deadline when not written. A request over the budget is answered `429` before its body is read; see docs/envoy.md. It changes no answer in a file with no such route. | envoy |
+| `envoy.held_bodies.size` | The budget: the most bytes one client can take at once. | Required. A size such as 32MiB. At most `4194303KiB`, and at least the most one request to a route it covers is charged. | envoy |
+| `envoy.held_bodies.refill` | The bytes that come back to a client's budget each second. | Required. A size such as 256KiB. At most `4194303KiB`. | envoy |
+| `envoy.held_bodies.time` | How long a request on those routes may take, from its headers to the end of its answer; one that takes longer is ended. | Required. A time such as 60s. `none` is not accepted. `timeouts.request` still holds on those routes, and the one reached first ends the request. | envoy |
 | `envoy.tracing` | The old place of tracing, read in every 2.x release with the xray provider only; 3.0 removes it. | A mapping. Not with `tracing`. | envoy |
 | `envoy.tracing.provider` | The tracing system the spans go to: a mapping with one key that names it. | Required. A mapping with the one key xray. | envoy |
 | `envoy.tracing.provider.xray` | AWS X-Ray: where the segments go, their name and which requests are traced. | A mapping. | envoy |

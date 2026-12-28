@@ -33,8 +33,18 @@ type Gateway struct {
 type Envoy struct {
 	Namespace        string // "proxyfile" when not written
 	Heap             *Size  // nil when not written
-	RateLimitClients int64  // how many clients each limited route with by: client remembers; 65536 when not written
-	ConnectBridge    bool   // true when not written
+	RateLimitClients int64  // how many clients each limited route with by: client, and HeldBodies, remember; 65536 when not written
+	HeldBodies       *HeldBodies
+	ConnectBridge    bool // true when not written
+}
+
+// HeldBodies is envoy.held_bodies: the request-body bytes one client may make Envoy hold on the routes that hold whole
+// bodies. Size is the budget, Refill the bytes that come back each second, and Time ends a request on those routes. It
+// is nil when not written: no budget and no such deadline.
+type HeldBodies struct {
+	Size, Refill Size
+	Time         Time
+	Pos          Pos // the held_bodies key
 }
 
 // TLS is the public listener's certificate and key, and the CA a client's certificate must chain to when tls.clients

@@ -107,6 +107,11 @@ func TestCheck(t *testing.T) {
 			want: []string{`g.yaml:7:29: "rate_limit_clients" must be a whole number from 1 to 4294967295`}},
 		{name: "clients to remember above Envoy's largest", spec: Proxyfile, document: m.Inserted(7, "envoy: {rate_limit_clients: 4294967296}"),
 			want: []string{`g.yaml:7:29: "rate_limit_clients" must be a whole number from 1 to 4294967295`}},
+		{name: "held bodies without their keys", spec: Proxyfile, document: m.Inserted(7, "envoy: {held_bodies: {}}"),
+			want: []string{`g.yaml:7:22: "refill" is required here`, `g.yaml:7:22: "size" is required here`, `g.yaml:7:22: "time" is required here`}},
+		{name: "held bodies with no deadline", spec: Proxyfile,
+			document: m.Inserted(7, "envoy: {held_bodies: {size: 32MiB, refill: 256KiB, time: none}}"),
+			want:     []string{`g.yaml:7:58: "time" must be a time such as 60s`}},
 		// A key that moved into the envoy block in 2.0 is refused at its 1.x place with its new place; the rest of limits
 		// stays where it was.
 		{name: "namespace at its 1.x place", spec: Proxyfile, document: m.Inserted(1, "namespace: example.gateway"),

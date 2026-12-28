@@ -3,8 +3,11 @@
 # for the method and given to each of those routes as $metadata, so they carry the same. With auth.ask it keeps the
 # method's action for the auth-unavailable log line (log-auth-unavailable.yaml), and with a rate limit on the rpc
 # entry it names the entry's bucket under the rate-limit namespace, the id the rate limit filter picks a request's
-# bucket by (filter-local-ratelimit.yaml).
+# bucket by (filter-local-ratelimit.yaml). The method's own route, and none that refuses a call, also names what it can
+# hold when the budget of held bodies covers it (filter-held-bodies.yaml).
 {filter_metadata: { {{- if .Auth}}{{q .Namespace}}: {action: {{q .Action}}}{{end}}
 {{- if and .Auth .RateLimit}}, {{end}}
-{{- with .RateLimit}}{{q .Namespace}}: { {{- .By}}: {{q .ID}}}{{end -}}
+{{- with .RateLimit}}{{q .Namespace}}: { {{- .By}}: {{q .ID}}}{{end}}
+{{- if and .Held (or .Auth .RateLimit)}}, {{end}}
+{{- with .Held}}{{q .Namespace}}: { {{- .Key}}: held}{{end -}}
 }}

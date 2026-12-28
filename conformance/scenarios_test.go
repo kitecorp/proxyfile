@@ -17,7 +17,7 @@ import (
 // wait beside the rest of their own scenario alone: a later scenario's quiet and burst count on nothing else reaching
 // the proxy meanwhile. The rate limit runs last, so the requests the scenarios before it send to its route come first,
 // and its quiet lets that route's bucket fill again before its burst.
-var scenarios = []scenario{routing, mutualTLS, cors, unlisted, environment, auth, toldScheme, timeout, retry, gRPC, requestLimit, routeLimit, paths, asWritten, offRoute, clientKeys, remembered, hash, tracing, tracingRetried, rateLimit, cost, backendLimits, traffic}
+var scenarios = []scenario{routing, mutualTLS, cors, unlisted, environment, auth, toldScheme, timeout, retry, gRPC, requestLimit, routeLimit, paths, asWritten, offRoute, clientKeys, remembered, heldBodies, heldNoLimit, hash, tracing, tracingRetried, rateLimit, cost, backendLimits, traffic}
 
 // get is a GET over HTTP/1.1 to localhost, a host of the example's local environment.
 func get(path string) request {
@@ -3341,6 +3341,186 @@ var remembered = scenario{name: "clients remembered",
 // rememberedKeys are what the rows of the clients remembered depend on: a limit by client, and how many clients it
 // remembers, a key of the Envoy output's own block.
 var rememberedKeys = []string{"routes[].rate_limit.by", "envoy.rate_limit_clients"}
+
+// heldBodies: every value measured on Envoy 1.40.2, on held-bodies.yaml, whose route held and method AddItem each take
+// 65,536 bytes and whose clients each have 196,608 bytes, three of the largest charge. Each row is a client of its own,
+// with a budget of its own, so no row counts on another. A row that measures a charge sends as many requests as empty the
+// budget exactly at that charge, each of which must be taken, and then one that is charged the most, which must be
+// refused: a larger charge refuses one of the first, and a smaller one admits the last. The budget gets 1 KiB back a
+// second, so the last would be admitted only a minute later.
+//
+// timeouts.request is 2 s there and the budget's time 4 s, so each row of a deadline tells the two apart: by the body,
+// which names the limit that ended the request, or for a gRPC call by grpc-status, 14 for the first and 4 for the second.
+// Their keys do not name timeouts.request, which every other target would then have to run too.
+var heldBodies = scenario{name: "held bodies",
+	exchanges: []exchange{
+		{name: "a client whose unfinished bodies fill its budget is refused", keys: heldKeys,
+			before: &before{requests: 3, send: heldPost("10.82.0.1", heldLimit), status: 200, unfinished: true},
+			send:   heldChunked("10.82.0.1", nil), want: answer{status: 429, ownBody: "local_rate_limited"}},
+		{name: "another client is served while those bodies are unfinished", keys: heldKeys,
+			before: &before{requests: 3, send: heldPost("10.82.0.2", heldLimit), status: 200, unfinished: true},
+			send:   heldChunked("10.82.0.3", nil), want: answer{status: 200, service: "shop"}},
+		{name: "a body of one byte is charged 8 KiB", keys: heldKeys,
+			before: &before{requests: 24, send: heldPost("10.82.0.4", 1), status: 200},
+			send:   heldChunked("10.82.0.4", nil), want: answer{status: 429}},
+		{name: "a body within the limit is charged the length it declares", keys: heldKeys,
+			before: &before{requests: 4, send: heldPost("10.82.0.5", 49152), status: 200},
+			send:   heldChunked("10.82.0.5", nil), want: answer{status: 429}},
+		// Envoy takes nothing at all for a formatted charge above 1,000,000,000.
+		{name: "a declared length of 2,000,000,000 is charged the limit", keys: heldKeys,
+			before: &before{requests: 3, send: withLengthOf(heldPost("10.82.0.6", 1), "2000000000"), unfinished: true},
+			send:   heldChunked("10.82.0.6", nil), want: answer{status: 429}},
+		{name: "a chunked body whose client sends both marks itself is charged the limit", keys: heldKeys,
+			before: &before{requests: 3, send: heldChunked("10.82.0.7", hidingMarks), status: 200},
+			send:   heldChunked("10.82.0.7", nil), want: answer{status: 429}},
+		{name: "an HTTP 2 body with no length whose client says HTTP 1.1 is charged the limit", keys: heldKeys,
+			before: &before{requests: 3, send: overHTTP2(heldChunked("10.82.0.8", map[string]string{"x-gateway-protocol": "HTTP/1.1"})), status: 200},
+			send:   heldChunked("10.82.0.8", nil), want: answer{status: 429}},
+		{name: "the service receives neither mark, the client's nor the proxy's", keys: heldKeys,
+			send: heldChunked("10.82.0.9", map[string]string{"x-gateway-body": "forged", "x-gateway-protocol": "forged"}),
+			want: answer{status: 200, service: "shop", absent: []string{"x-gateway-body", "x-gateway-protocol"}}},
+		{name: "a client over its budget is served on a route the budget does not cover", keys: heldKeys,
+			before: &before{requests: 3, send: heldChunked("10.82.0.10", nil), status: 200},
+			send:   fromClient("10.82.0.10", get("/open/1")), want: answer{status: 200, service: "shop"}},
+		{name: "a gRPC call to a method, its client's budget spent on another route, is answered grpc-status 8", keys: heldRPCKeys,
+			before: &before{requests: 3, send: heldChunked("10.82.0.11", nil), status: 200},
+			send:   fromClient("10.82.0.11", grpcRaw(nil)), want: answer{status: 200, grpcStatus: "8"}},
+		{name: "a Connect call over the budget is answered resource_exhausted", keys: heldRPCKeys,
+			before: &before{requests: 3, send: heldChunked("10.82.0.12", nil), status: 200},
+			send:   fromClient("10.82.0.12", connectRaw(nil)),
+			want:   answer{status: 429, headers: map[string]string{"content-type": "application/json"}, ownBody: heldConnectRefusal}},
+		{name: "a refusal of a listed origin carries it in a file without ask_unlisted", keys: slices.Concat(heldKeys, []string{"origins.<environment name>.origins"}),
+			before: &before{requests: 3, send: heldChunked("10.82.0.13", nil), status: 200},
+			send:   heldChunked("10.82.0.13", fromListedOrigin),
+			want:   answer{status: 429, headers: map[string]string{"access-control-allow-origin": limitListedOrigin}}},
+		// The stub answers an upgrade 200, as a service that does not switch (routing), and Envoy passes that on.
+		{name: "a WebSocket upgrade to a covered route is refused", keys: heldKeys, send: fromClient("10.82.0.14", webSocketTo("/held/1")),
+			want: answer{status: 403}},
+		{name: "a WebSocket upgrade to a route the budget does not cover reaches the service", keys: heldKeys,
+			send: fromClient("10.82.0.15", webSocketTo("/open/1")), want: answer{status: 200}},
+		{name: "a body that never ends is ended at the budget's time", keys: heldTimeKeys, overlap: true,
+			send: withLengthOf(heldPost("10.82.0.16", 1), "100"),
+			want: answer{status: 408, ownBody: "downstream duration timeout", atLeast: 3900 * time.Millisecond}},
+		{name: "a gRPC call whose body never ends is ended at the budget's time", keys: heldRPCTimeKeys, overlap: true,
+			send: fromClient("10.82.0.17", request{proto: "http/1.1", method: "POST", host: "localhost", path: limitedPath, raw: true, unframed: true,
+				headers: map[string]string{"content-type": "application/grpc", "te": "trailers", "content-length": "100"}, body: framed(0, "x")}),
+			want: answer{status: 200, grpcStatus: "4", atLeast: 3900 * time.Millisecond}},
+		{name: "a silent service on a covered route is ended at timeouts.request", keys: heldTimeKeys, overlap: true,
+			send: fromClient("10.82.0.18", silent(get("/held/1"))),
+			want: answer{status: 504, ownBody: "upstream request timeout", atLeast: 1900 * time.Millisecond}},
+		{name: "a silent service on a route the budget does not cover is ended alike", keys: heldTimeKeys, overlap: true,
+			send: fromClient("10.82.0.19", silent(get("/open/1"))),
+			want: answer{status: 504, ownBody: "upstream request timeout", atLeast: 1900 * time.Millisecond}},
+		{name: "a gRPC call to a silent service is ended at timeouts.request", keys: heldRPCTimeKeys, overlap: true,
+			send: fromClient("10.82.0.20", silent(rpc(limitedPath))),
+			want: answer{status: 200, grpcStatus: "14", atLeast: 1900 * time.Millisecond}},
+		{name: "a gRPC caller's shorter deadline ends its call", keys: heldRPCTimeKeys, overlap: true,
+			send: fromClient("10.82.0.21", withHeaders(silent(rpc(limitedPath)), map[string]string{"grpc-timeout": "1S"})),
+			want: answer{status: 200, grpcStatus: "4", atLeast: 900 * time.Millisecond, below: 3500 * time.Millisecond}},
+		{name: "a gRPC caller's longer deadline reaches the service cut to the budget's time", keys: heldRPCTimeKeys,
+			send: fromClient("10.82.0.22", withHeaders(rpc(limitedPath), map[string]string{"grpc-timeout": "60S"})),
+			want: answer{status: 200, service: "shop", received: map[string]string{"grpc-timeout": "4000m"}}},
+	}}
+
+// heldNoLimit: every value measured on Envoy 1.40.2, on held-bodies-no-limit.yaml, whose method GetCart writes no limit,
+// so that over HTTP/2 the Connect bridge holds what Envoy's own limit of a stream allows, 16 MiB with the 5 bytes of the
+// gRPC prefix it writes. The budget charges a call that declares no length as much, and here one such call spends it: the
+// first two rows show that no more than that can be held, which a new default of Envoy would change. Over HTTP/1.1 the
+// same bridge held 1 MiB (1,048,571 bytes served, one more answered 413), which no row sends.
+//
+// The file writes ask_unlisted, so its budget comes before CORS, and timeouts.request: none, so the budget's time is the
+// one limit on a silent service.
+var heldNoLimit = scenario{name: "held bodies with no limit",
+	exchanges: []exchange{
+		{name: "the largest Connect body the bridge holds over HTTP 2 is served whole", keys: heldBridgeKeys, send: unlimitedCall("10.83.0.1", 16777211),
+			want: answer{status: 200, service: "shop", bodyBytes: 16777216}},
+		{name: "a Connect body one byte larger is answered 413", keys: heldBridgeKeys, send: unlimitedCall("10.83.0.2", 16777212),
+			want: answer{status: 413}},
+		{name: "one HTTP 2 call with no length to a method without a limit spends 16 MiB, and the refusal of a listed origin carries no CORS header in a file with ask_unlisted",
+			keys: slices.Concat(heldBridgeKeys, unlistedKeys),
+			before: &before{requests: 1, status: 200, send: fromClient("10.83.0.3", request{proto: "h2", method: "POST", host: "localhost", path: unlimitedPath,
+				raw: true, headers: map[string]string{"content-type": "application/grpc", "te": "trailers"}, body: framed(0, "x")})},
+			send: heldChunked("10.83.0.3", fromListedOrigin),
+			want: answer{status: 429, headers: map[string]string{"access-control-allow-origin": ""}}},
+		{name: "a silent service with timeouts.request: none is ended at the budget's time", keys: heldTimeKeys, overlap: true,
+			send: fromClient("10.83.0.4", silent(get("/held/1"))),
+			want: answer{status: 504, ownBody: "downstream duration timeout", atLeast: 3900 * time.Millisecond}},
+	}}
+
+// What the rows of the two scenarios of held bodies depend on: the budget and a route's limit, a method's limit beside
+// them, or the bridge, which covers a method without one; and the budget's time in place of its size.
+var (
+	heldKeys        = []string{"routes[].max_request_bytes", "envoy.held_bodies.size"}
+	heldRPCKeys     = slices.Concat(heldKeys, requestLimitKeys)
+	heldTimeKeys    = []string{"routes[].max_request_bytes", "envoy.held_bodies.time"}
+	heldRPCTimeKeys = slices.Concat(requestLimitKeys, []string{"envoy.held_bodies.time"})
+	heldBridgeKeys  = []string{"envoy.connect_bridge", "envoy.held_bodies.size"}
+)
+
+const (
+	// heldLimit is the limit of the route held in held-bodies.yaml and held-bodies-no-limit.yaml.
+	heldLimit = 65536
+	// unlimitedPath is the path of held-bodies-no-limit.yaml's one method, which writes no limit.
+	unlimitedPath = "/example.shop.v1.CartService/GetCart"
+	// heldConnectRefusal is the Connect error of a call over the budget, which over a rate limit is the same.
+	heldConnectRefusal = `{"code":"resource_exhausted","message":"local_rate_limited"}`
+)
+
+// hidingMarks are the two marks the budget charges by, as a client would send them to pass for a request with no body
+// over HTTP/1.1. The row over HTTP/2 sends the second alone: an empty x-gateway-body the proxy left in place would be
+// charged as a chunked body, and hide that the client's protocol was believed.
+var hidingMarks = map[string]string{"x-gateway-body": "", "x-gateway-protocol": "HTTP/1.1"}
+
+// fromClient is r from the client at address, which the held-bodies files, with no tls, read from X-Forwarded-For.
+func fromClient(address string, r request) request {
+	return withHeaders(r, map[string]string{"x-forwarded-for": address})
+}
+
+// withHeaders is r with the headers in more beside its own.
+func withHeaders(r request, more map[string]string) request {
+	r.headers = joined(r.headers, more)
+	return r
+}
+
+// withLengthOf is r declaring length, whatever its body.
+func withLengthOf(r request, length string) request {
+	return withHeaders(r, map[string]string{"content-length": length})
+}
+
+// overHTTP2 is a raw chunked request sent over HTTP/2 instead, where it declares no length.
+func overHTTP2(r request) request {
+	r.proto = "h2"
+	return r
+}
+
+// heldPost is a POST of size bytes to the route held from the client at address, framed by its length.
+func heldPost(address string, size int) request {
+	return withLengthOf(fromClient(address, request{proto: "http/1.1", method: "POST", host: "localhost", path: "/held/1", raw: true, unframed: true,
+		body: strings.Repeat("x", size)}), strconv.Itoa(size))
+}
+
+// heldChunked is a POST of one byte to the route held from the client at address, chunked, with the headers in more.
+func heldChunked(address string, more map[string]string) request {
+	return fromClient(address, request{proto: "http/1.1", method: "POST", host: "localhost", path: "/held/1", raw: true, body: "x", headers: more})
+}
+
+// unlimitedCall is a Connect call of size bytes to unlimitedPath over HTTP/2 from the client at address, whose stub
+// counts what it received.
+func unlimitedCall(address string, size int) request {
+	return fromClient(address, request{proto: "h2", method: "POST", host: "localhost", path: unlimitedPath, body: strings.Repeat("x", size),
+		headers: map[string]string{"content-type": "application/proto", "connect-protocol-version": "1", "x-stub-count-body": "1"}})
+}
+
+// webSocketTo is a WebSocket upgrade of path.
+func webSocketTo(path string) request {
+	return request{proto: "http/1.1", method: "GET", host: "localhost", path: path, raw: true, headers: map[string]string{"connection": "Upgrade",
+		"upgrade": "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13"}}
+}
+
+// silent is r to a service that answers after 10 s, later than every limit of the held-bodies files.
+func silent(r request) request {
+	return withHeaders(r, map[string]string{"x-stub-delay": "10s"})
+}
 
 // toLimited is a GET of nginx-plain's or rate-limit-clients' limited route sent by hand, with the X-Forwarded-For line
 // forwardedFor, as written, or none when it is empty.

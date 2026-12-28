@@ -1,0 +1,17 @@
+# Keeps timeouts.request on the routes the budget of held bodies covers (envoy.held_bodies). Such a route has a
+# max_stream_duration, with which the router no longer reads the route's timeout (route-action.yaml). It still reads
+# x-envoy-upstream-rq-timeout-ms, and that sets the very timer the route's timeout sets: from the end of the request,
+# over every retry together, answered 504 with upstream request timeout (Envoy 1.40.2, router.cc, finalTimeout,
+# onRequestComplete and onResponseTimeout). The retry policy's per_try_timeout is read too, but it starts again with
+# each try. So this filter writes the header on a covered route (route-held-timeout.yaml) and does nothing on another.
+#
+# Right before the router, so no value a client or the auth check gave the header is left, and the check is not sent it.
+# The router removes the header as it reads it, so no service sees it. route.request_headers_to_add would be too late:
+# the router adds those after it has read the timeout.
+#
+# A filter of its own, because the header mutation filter of filter-header-mutation.yaml runs before the auth check. The
+# filters' names are unique in the listener's list, so it has a name of its own.
+name: held_bodies_timeout
+disabled: true
+typed_config:
+  "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation

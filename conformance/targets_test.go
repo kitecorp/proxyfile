@@ -83,6 +83,11 @@ var (
 	// clientsFile is the battery's file whose limit by client remembers two clients, which only Envoy's entry runs, as
 	// the key is of the envoy block; it runs the rows of that scenario alone.
 	clientsFile = file{label: "rate-limit-clients", proxyfile: "testdata/rate-limit-clients.yaml", scenarios: []string{remembered.name}}
+	// heldFile is the battery's file with a budget of held bodies on routes that write a limit, and heldNoLimitFile with
+	// one on a method that writes none, whose budget has to be 16 MiB or more. Only Envoy's entry runs them, as the key is
+	// of the envoy block; each runs the rows of its own scenario alone.
+	heldFile        = file{label: "held-bodies", proxyfile: "testdata/held-bodies.yaml", scenarios: []string{heldBodies.name}}
+	heldNoLimitFile = file{label: "held-bodies-no-limit", proxyfile: "testdata/held-bodies-no-limit.yaml", scenarios: []string{heldNoLimit.name}}
 )
 
 // haproxyLimitsFile is the battery's file for HAProxy's connection limit, which Envoy's entry and each HAProxy entry
@@ -137,6 +142,8 @@ func targets(t testing.TB) []target {
 			routeLimitFile,
 			environmentFile,
 			clientsFile,
+			heldFile,
+			heldNoLimitFile,
 		},
 		image: image,
 		// Envoy writes its log lines to stdout every 10 s by default; every 100 ms, a row that reads them (answer.logged)

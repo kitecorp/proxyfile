@@ -381,6 +381,12 @@ func TestReadLeavesTheEnvoyBlockToEnvoy(t *testing.T) {
 			Heap: &model.Size{Bytes: 201326592, Pos: model.Pos{File: "g.yaml", Line: 15, Column: 15}}}},
 		{name: "connect_bridge", block: "envoy: {connect_bridge: true}\n", envoy: model.Envoy{Namespace: "proxyfile", RateLimitClients: 65536, ConnectBridge: true}},
 		{name: "rate_limit_clients", block: "envoy: {rate_limit_clients: 2}\n", envoy: model.Envoy{Namespace: "proxyfile", RateLimitClients: 2, ConnectBridge: true}},
+		{name: "held_bodies", block: "envoy: {held_bodies: {size: 32MiB, refill: 256KiB, time: 125s}}\n", envoy: model.Envoy{Namespace: "proxyfile",
+			RateLimitClients: 65536, ConnectBridge: true, HeldBodies: &model.HeldBodies{
+				Size:   model.Size{Bytes: 33554432, Pos: model.Pos{File: "g.yaml", Line: 15, Column: 29}},
+				Refill: model.Size{Bytes: 262144, Pos: model.Pos{File: "g.yaml", Line: 15, Column: 44}},
+				Time:   model.Time{Millis: 125000, Pos: model.Pos{File: "g.yaml", Line: 15, Column: 58}},
+				Pos:    model.Pos{File: "g.yaml", Line: 15, Column: 9}}}},
 		{name: "tracing", block: xray, envoy: model.Envoy{Namespace: "proxyfile", RateLimitClients: 65536, ConnectBridge: true},
 			tracing: &model.Tracing{XRay: &model.XRay{Address: "127.0.0.1", Port: 2000, Segment: "example-gateway"}}},
 		// The reader refuses a file that writes both places before the target's rule runs, so a Tracing read with

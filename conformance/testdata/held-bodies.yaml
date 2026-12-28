@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schema/proxyfile.schema.json
+# The conformance battery's file for the budget of request-body bytes one client can make Envoy hold
+# (envoy.held_bodies): 192 KiB, three times the 65,536 bytes the route held and the method AddItem each take, with 1 KiB
+# back a second, the least a file can write, so a budget a row spends stays spent for the row. The route open writes no
+# limit and is not covered. The budget's time is 4 s and timeouts.request 2 s, so a row tells which of the two ended a
+# request. The file writes no ask_unlisted, so CORS comes before the budget. It runs the scenario held bodies alone, and
+# only Envoy's entry runs it: the nginx and HAProxy generators read nothing of the envoy block. It writes no tls, so the
+# client is the last X-Forwarded-For entry and the battery's clients reach it in plain HTTP.
+listen: 10000
+admin: 9901
+services:
+  shop: {http: 8080, grpc: 8081, addresses: ["10.0.1.11", "10.0.1.12"]}
+timeouts: {request: 2s}
+origins:
+  local:
+    hosts: [127.0.0.1, localhost]
+    origins: ["http://shop.example.com:8080"]
+routes:
+  - {name: held, prefix: /held/, to: shop, max_request_bytes: 65536}
+  - {name: open, prefix: /open/, to: shop}
+  - rpc: {to: {"example.shop.*": shop}}
+rpc:
+  methods:
+    - {service: example.shop.v1.CartService, method: AddItem, max_request_bytes: 65536}
+envoy:
+  held_bodies: {size: 192KiB, refill: 1KiB, time: 4s}

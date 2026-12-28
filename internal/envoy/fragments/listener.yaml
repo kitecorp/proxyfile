@@ -129,7 +129,7 @@ filter_chains:
             content_type: application/json
 {{- end}}
       access_log: $access_log
-{{- if or .Removed .Auth .Downstream}}
+{{- if or .Removed .Auth .Downstream .Held}}
       # These headers are removed before routing and before every filter, so no route, filter or service sees a
       # client's copy, in this order: the names in remove_from_clients; with auth.ask, the question headers
       # x-gateway-action and x-gateway-reports and each accept name; with auth.jwt, each claims header; each header an
@@ -164,14 +164,21 @@ filter_chains:
 {{- range .Downstream}}
           - remove: {{.}}
 {{- end}}
+{{- if .Held}}
+          # The marks the budget of held bodies charges by (filter-held-bodies.yaml), written once every client's copy of
+          # them is gone above, so only Envoy can write one. Envoy removes transfer-encoding before the filters, and
+          # adds no header whose value is empty, so a request that is not chunked carries no x-gateway-body.
+          - append: {header: {key: x-gateway-body, value: "%REQ(transfer-encoding)%"}, append_action: OVERWRITE_IF_EXISTS_OR_ADD}
+          - append: {header: {key: x-gateway-protocol, value: "%PROTOCOL%"}, append_action: OVERWRITE_IF_EXISTS_OR_ADD}
+{{- end}}
 {{- end}}
       http_filters: $http_filters
       route_config:
         name: public
-{{- if .Auth}}
-        # The route's question is for the auth check alone: the router removes it, after every filter, so no service
-        # sees it (router.cc, finalizeRequestHeaders).
-        request_headers_to_remove: [x-gateway-action, x-gateway-reports]
+{{- if or .Auth .Held}}
+        # The route's question is for the auth check alone, and the marks for the budget of held bodies: the router
+        # removes them, after every filter, so no service sees them (router.cc, finalizeRequestHeaders).
+        request_headers_to_remove: [{{if .Auth}}x-gateway-action, x-gateway-reports{{end}}{{if and .Auth .Held}}, {{end}}{{if .Held}}x-gateway-body, x-gateway-protocol{{end}}]
 {{- end}}
         # One virtual host per environment of the origins, written in the proxyfile or in an origins file, so each
         # admits its own browser origins. The port in Host plays no part, so a local setup may reach the gateway on any
