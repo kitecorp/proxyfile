@@ -132,7 +132,9 @@ other RPC route, and a deadline for their requests. It is charged right before t
 request declares, so a request over the budget is answered `429` before any of its body is held, whatever its size: one
 that is also over its route's limit gets the `429`, not the `413`. A request that declares no length, such as a native
 gRPC call or a chunked body, is charged the most its route can hold: over HTTP/2 that is 16 MiB a call on a method
-without `max_request_bytes`, so write one on the methods such clients call. The key is off when not written.
+without `max_request_bytes`, so write one on the methods such clients call. The budget counts what requests are
+charged, not Envoy's memory, which a client that reaches Envoy directly can still fill
+([`envoy.held_bodies`](envoy.md#envoyheld_bodies)). The key is off when not written.
 
 ## Before the filters that wait
 
