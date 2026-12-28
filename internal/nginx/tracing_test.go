@@ -424,13 +424,13 @@ func TestTracingAround(t *testing.T) {
 			return ""
 		}},
 		{"the variables table holds the tracing block's variables", func() string {
-			// The auth file declares 238 variables. The block adds 21 with the check's two, three more for each tag that
-			// reads a source no tag before it reads: with 3 tags 4 times 268 is under nginx's floor of 2048, and with 150
-			// tags 4 times 709 is 2836.
+			// The auth file declares 240 variables. The block adds 21 with the check's two, three more for each tag that
+			// reads a source no tag before it reads: with 3 tags 4 times 270 is under nginx's floor of 2048, and with 150
+			// tags 4 times 711 is 2844.
 			if broken := missing(traced, "  variables_hash_max_size 2048;"); broken != "" {
 				return broken
 			}
-			return missing(manyTags, "  variables_hash_max_size 2836;")
+			return missing(manyTags, "  variables_hash_max_size 2844;")
 		}},
 	}
 	for n, field := range fieldTags {

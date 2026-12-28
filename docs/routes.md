@@ -52,7 +52,7 @@ service gets a body only once it is whole, and the route carries no WebSocket
 | `routes[].rpc.rate_limit.requests` | Requests admitted per period. | Required. A whole number from 1 to 4294967295. | core |
 | `routes[].rpc.rate_limit.per` | The period. | Required. A time such as 1s or 1m. At least `1s`. | core |
 | `routes[].rpc.rate_limit.burst` | Extra requests admitted above requests after a quiet spell; 0 when not written. | A whole number from 0 to 4294967295. `requests` and `burst` together at most 4294967295. | core |
-| `routes[].rpc.rate_limit.by` | client counts each client on its own, by its IPv4 address or its IPv6 /64 network, or in the nginx output by its whole address; all counts every client together; client when not written. | `client` or `all`. The client's address is the one `client_address` names. | core |
+| `routes[].rpc.rate_limit.by` | client counts each client on its own, by its IPv4 address or its IPv6 /64 network; all counts every client together; client when not written. | `client` or `all`. The client's address is the one `client_address` names. | core |
 | `routes[].rpc.to` | The service the RPC methods of each package go to. | Required. A mapping keyed by package pattern. Not empty. | core |
 | `routes[].rpc.to.<package pattern>` | Which services' methods go to the value: \* matches every service, a package name ending in .\* every service whose full name starts with that package and a dot, and a full service name that service alone. | A service name, or a mapping with service and name; as text, lower-case letters, digits and -, starting with a letter. The package pattern is \*, a package name ending in .\*, or a full service name. The service needs a `grpc` port. | core |
 | `routes[].rpc.to.<package pattern>.service` | The service the methods go to. | Required. Lower-case letters, digits and -, starting with a letter. | core |
@@ -70,7 +70,7 @@ service gets a body only once it is whole, and the route carries no WebSocket
 | `routes[].rate_limit.requests` | Requests admitted per period. | Required. A whole number from 1 to 4294967295. | core |
 | `routes[].rate_limit.per` | The period. | Required. A time such as 1s or 1m. At least `1s`. | core |
 | `routes[].rate_limit.burst` | Extra requests admitted above requests after a quiet spell; 0 when not written. | A whole number from 0 to 4294967295. `requests` and `burst` together at most 4294967295. | core |
-| `routes[].rate_limit.by` | client counts each client on its own, by its IPv4 address or its IPv6 /64 network, or in the nginx output by its whole address; all counts every client together; client when not written. | `client` or `all`. The client's address is the one `client_address` names. | core |
+| `routes[].rate_limit.by` | client counts each client on its own, by its IPv4 address or its IPv6 /64 network; all counts every client together; client when not written. | `client` or `all`. The client's address is the one `client_address` names. | core |
 | `routes[].max_request_bytes` | The largest request body, in bytes as the proxy receives it, the gateway passes to this route's service. | A whole number from 1 to 4294967295. No limit when not written. The Envoy output answers `413` to a request with a larger body before the service reads any of it, over HTTP/1.1, and over HTTP/2 except for a body sent in one DATA frame; it counts a compressed body as sent, and the route carries no WebSocket; see docs/limits.md. nginx and HAProxy refuse the key. | core |
 <!-- /keys -->
 
@@ -104,16 +104,14 @@ seconds.
   being forgotten, so the key must be well above the number of clients one route sees in that time. Too low, a sender
   that takes turns between more addresses than the key is not limited at all; too high for `envoy.heap`, a sender with
   many addresses can fill the heap, after which the gateway refuses every request.
-- What `by: client` counts as one client depends on the proxy. The Envoy and HAProxy outputs count an IPv4 client by its
-  address and an IPv6 client by its /64 network, which one client usually holds whole, so an IPv6 client that changes
-  its address inside its network keeps its bucket; HAProxy counts an address in `::/96`, such as `::203.0.113.7`, by the
-  whole address. The nginx output counts every client by its whole address, so there an IPv6 client that changes its
-  address gets a new bucket each time.
+- `by: client` counts an IPv4 client by its address and an IPv6 client by its /64 network, which one client usually
+  holds whole, so an IPv6 client that changes its address inside its network keeps its bucket. HAProxy counts an address
+  in `::/96`, such as `::203.0.113.7`, by the whole address.
 - An IPv4 address written as IPv6, `::ffff:203.0.113.7`, is counted by the whole address on every output. On the Envoy
   and nginx outputs it and `203.0.113.7` are two clients, each with a bucket; on the HAProxy output they are one.
 - Behind a translator that writes its IPv4 clients inside one IPv6 /64, such as `64:ff9b::203.0.113.7`, all of them
-  share one bucket on the Envoy and HAProxy outputs. What counts as one client was measured on Envoy 1.40.2, HAProxy
-  3.4.7 and nginx 1.31.8.
+  share one bucket on every output. What counts as one client was measured on Envoy 1.40.2, HAProxy 3.4.7 and nginx
+  1.31.8.
 - An Envoy file with a limit by client needs Envoy 1.38 or later; `by: all` alone does not ask for it
   ([Defaults](defaults.md)).
 - A limit counts the requests its route matches, and only those. The route is matched on the normalised path, which

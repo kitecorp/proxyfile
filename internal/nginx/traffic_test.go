@@ -139,10 +139,10 @@ func TestLimitLines(t *testing.T) {
 		limit *model.RateLimit
 		want  []string
 	}{
-		{"requests 5 a second", limit(5, 0), []string{"      limit_req zone=pf_rl_1_peer burst=4 nodelay;", answer}},
-		{"requests 5 a second and burst 5", limit(5, 5), []string{"      limit_req zone=pf_rl_1_peer burst=9 nodelay;", answer}},
+		{"requests 5 a second", limit(5, 0), []string{"      limit_req zone=pf_rl_1_peer_network burst=4 nodelay;", answer}},
+		{"requests 5 a second and burst 5", limit(5, 5), []string{"      limit_req zone=pf_rl_1_peer_network burst=9 nodelay;", answer}},
 		// nginx stops at start on burst=0.
-		{"requests 1 and burst 0", limit(1, 0), []string{"      limit_req zone=pf_rl_1_peer nodelay;", answer}},
+		{"requests 1 and burst 0", limit(1, 0), []string{"      limit_req zone=pf_rl_1_peer_network nodelay;", answer}},
 	} {
 		if got := limitLines(c.limit, 1, edge{connection: true}); !slices.Equal(got, c.want) {
 			t.Errorf("%s: limitLines = %q, want %q", c.name, got, c.want)
@@ -155,18 +155,18 @@ func TestLimitLines(t *testing.T) {
 	retried := []string{`      set $pf_log_upstream "shop_grpc";`, "      set $pf_log_retried 1;", "      limit_req zone=pf_rl_1_all burst=2 nodelay;", answer}
 	prefix := configOf(t, trafficFile("connection", ", rate_limit: {requests: 5, per: 1s}", "", 2))
 	for _, name := range []string{"@pf_r_1", "@pf_r_1-uri"} {
-		want := []string{`      set $pf_log_upstream "app_http";`, "      limit_req zone=pf_rl_1_peer burst=4 nodelay;", answer}
+		want := []string{`      set $pf_log_upstream "app_http";`, "      limit_req zone=pf_rl_1_peer_network burst=4 nodelay;", answer}
 		if missing := testsupport.FirstMissingBlock(strings.Join(namedLocation(prefix, name), "\n"), [][]string{want}); missing != "" {
 			t.Errorf("a limited prefix route's %s lacks:\n%s", name, missing)
 		}
 	}
-	// Under forwarded the same route charges the zone of the script's client key, which the http block names.
+	// Under forwarded the same route charges the zone of the client's network, which the http block names.
 	forwarded := configOf(t, trafficFile("forwarded", ", rate_limit: {requests: 5, per: 1s}", "", 2))
-	if line := "  limit_req_zone $pf_client_key zone=pf_rl_1_client:16m rate=5r/s;"; !slices.Contains(strings.Split(forwarded, "\n"), line) {
+	if line := "  limit_req_zone $pf_client_network zone=pf_rl_1_client_network:16m rate=5r/s;"; !slices.Contains(strings.Split(forwarded, "\n"), line) {
 		t.Errorf("under forwarded, no line %q", line)
 	}
 	for _, name := range []string{"@pf_r_1", "@pf_r_1-uri"} {
-		want := []string{`      set $pf_log_upstream "app_http";`, "      limit_req zone=pf_rl_1_client burst=4 nodelay;", answer}
+		want := []string{`      set $pf_log_upstream "app_http";`, "      limit_req zone=pf_rl_1_client_network burst=4 nodelay;", answer}
 		if missing := testsupport.FirstMissingBlock(strings.Join(namedLocation(forwarded, name), "\n"), [][]string{want}); missing != "" {
 			t.Errorf("under forwarded, a limited prefix route's %s lacks:\n%s", name, missing)
 		}
@@ -203,20 +203,24 @@ func TestLimitLines(t *testing.T) {
 	}
 }
 
-// TestLimitZones: each limited entry of routes has a zone, named by the number routesOf gave its routes and the kind
-// of its key, the methods of the rpc entry sharing one, and keyed by the client's address as client_address reads it,
-// or by one key for all clients, with the status and the answer's kind written once; the script's client key is read
-// once for every reader of it. A zone's name holds the kind of its key, so no two files give a zone of one name two
-// keys: nginx refuses a reload that gives a zone of the same name another key, and keeps the whole old configuration
-// running: `nginx -s reload` exits 0, nginx -t passes the new file, and one [emerg] line in the log is the only sign
-// (measured on nginx 1.30.6 and 1.31.8 with a changed by and a changed client_address). A changed rate keeps the name,
-// and nginx keeps the zone's counts across the reload.
+// TestLimitZones: each limited entry of routes has a zone, named by the number routesOf gave its routes and the kind of
+// its key, the methods of the rpc entry sharing one, and keyed by the client's network, which one map reads from the
+// address client_address names, or by one key for all clients, with the status and the answer's kind written once; the
+// script's client key is read once for every reader of it. A zone's name holds the kind of its key, so no two files
+// give a zone of one name two keys: nginx refuses a reload that gives a zone of the same name another key, and keeps
+// the whole old configuration running: `nginx -s reload` exits 0, nginx -t passes the new file, and one [emerg] line in
+// the log is the only sign (measured on nginx 1.30.6 and 1.31.8 with a changed by and a changed client_address). A
+// changed rate keeps the name, and nginx keeps the zone's counts across the reload.
 func TestLimitZones(t *testing.T) {
 	limited := func(limit *model.RateLimit, bucket int) route {
 		return route{limit: limit, bucket: bucket}
 	}
 	byPeer := limitedBy(3, 2000, true)
 	head := []string{"  limit_req_status 429;", "  js_set $pf_429_kind pf.limitedKind;"}
+	// Each map keeps the first 64 bits of an IPv6 address, the peer's bytes or the script's eight groups, and leaves an
+	// IPv4 address and an IPv4 address written as IPv6 whole.
+	const peerMap = `  map $binary_remote_addr $pf_peer_network { "~(?s)^(?!\\x00{10}\\xff\\xff)(?<pf_net>.{8}).{8}\\z" $pf_net; default $binary_remote_addr; }`
+	const clientMap = `  map $pf_client_key $pf_client_network { "~^(?!0:0:0:0:0:ffff:)(?<pf_net>(?:[0-9a-f]+:){4})" $pf_net; default $pf_client_key; }`
 	for _, c := range []struct {
 		name   string
 		routes []route
@@ -227,17 +231,18 @@ func TestLimitZones(t *testing.T) {
 		{"by all", []route{limited(limitedBy(5, 1000, false), 1)}, edge{connection: true},
 			append(slices.Clone(head), `  limit_req_zone "all" zone=pf_rl_1_all:16m rate=5r/s;`)},
 		{"by client under connection", []route{limited(limitedBy(5, 1000, true), 1)}, edge{connection: true},
-			append(slices.Clone(head), "  limit_req_zone $binary_remote_addr zone=pf_rl_1_peer:16m rate=5r/s;")},
+			append(slices.Clone(head), peerMap, "  limit_req_zone $pf_peer_network zone=pf_rl_1_peer_network:16m rate=5r/s;")},
 		{"by client under forwarded", []route{limited(limitedBy(5, 1000, true), 1)}, edge{},
-			append(slices.Clone(head), "  limit_req_zone $pf_client_key zone=pf_rl_1_client:16m rate=5r/s;")},
+			append(slices.Clone(head), clientMap, "  limit_req_zone $pf_client_network zone=pf_rl_1_client_network:16m rate=5r/s;")},
 		{"by all under forwarded", []route{limited(limitedBy(5, 1000, false), 1)}, edge{},
 			append(slices.Clone(head), `  limit_req_zone "all" zone=pf_rl_1_all:16m rate=5r/s;`)},
 		{"another rate of the same kind keeps the name", []route{limited(limitedBy(2, 60000, true), 1)}, edge{},
-			append(slices.Clone(head), "  limit_req_zone $pf_client_key zone=pf_rl_1_client:16m rate=2r/m;")},
-		{"in the order of the limited entries, the rpc entry's two methods sharing one zone",
-			[]route{limited(limitedBy(5, 1000, false), 1), {}, limited(byPeer, 2), limited(byPeer, 2)}, edge{connection: true},
-			append(slices.Clone(head), `  limit_req_zone "all" zone=pf_rl_1_all:16m rate=5r/s;`,
-				"  limit_req_zone $binary_remote_addr zone=pf_rl_2_peer:16m rate=90r/m;")},
+			append(slices.Clone(head), clientMap, "  limit_req_zone $pf_client_network zone=pf_rl_1_client_network:16m rate=2r/m;")},
+		{"in the order of the limited entries, the rpc entry's two methods sharing one zone and the zones by client one map",
+			[]route{limited(limitedBy(5, 1000, false), 1), {}, limited(byPeer, 2), limited(byPeer, 2), limited(limitedBy(5, 1000, true), 3)},
+			edge{connection: true}, append(slices.Clone(head), peerMap, `  limit_req_zone "all" zone=pf_rl_1_all:16m rate=5r/s;`,
+				"  limit_req_zone $pf_peer_network zone=pf_rl_2_peer_network:16m rate=90r/m;",
+				"  limit_req_zone $pf_peer_network zone=pf_rl_3_peer_network:16m rate=5r/s;")},
 	} {
 		if got := limitZones(c.routes, c.e); !slices.Equal(got, c.want) {
 			t.Errorf("%s: limitZones = %q, want %q", c.name, got, c.want)

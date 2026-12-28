@@ -29,15 +29,15 @@ func rateOf(limit *model.RateLimit) (string, bool) {
 // request, 429, as the Envoy output answers it, where nginx's own is 503; the kind of answer the script picks for it
 // (limitedAnswers); and a zone for each limited entry of routes, named by zoneOf with the number routesOf gave its
 // routes, from 1 in the written order, as generator.Buckets orders the Envoy output's buckets, so the rpc entry's
-// methods share one zone, as they share the Envoy output's bucket. The zone's key is one text for
-// every client with by: all, as nginx counts no request whose key is empty; with by: client it is the connection's peer
-// under client_address connection and the script's client key under forwarded (clientKeyLine). Every worker charges the
-// one zone in shared memory: 200 requests at once from many connections to 12 workers admitted 10 of a limit of 10, as
-// the Envoy output did. A zone of 16 MiB remembers about 120,000 clients and the Envoy output as many as
-// envoy.rate_limit_clients says, 65,536 when not written, so the two forget a client whose bucket is empty at different
-// times, a difference the declaration names (measured on nginx 1.30.6 and 1.31.8 beside Envoy 1.40.2).
+// methods share one zone, as they share the Envoy output's bucket. The zone's key is one text for every client with by:
+// all, as nginx counts no request whose key is empty; with by: client it is the client's network (networkLine), whose
+// map is written once for every zone that reads it. Every worker charges the one zone in shared memory: 200 requests at
+// once from many connections to 12 workers admitted 10 of a limit of 10, as the Envoy output did. A zone of 16 MiB
+// remembers about 120,000 clients and the Envoy output as many as envoy.rate_limit_clients says, 65,536 when not
+// written, so the two forget a client whose bucket is empty at different times, a difference the declaration names
+// (measured on nginx 1.30.6 and 1.31.8 beside Envoy 1.40.2).
 func limitZones(routes []route, e edge) []string {
-	var zones []string
+	var networks, zones []string
 	written := 0
 	for _, r := range routes {
 		// The routes of one entry share its number, and the numbers rise in the routes' order.
@@ -45,6 +45,9 @@ func limitZones(routes []route, e edge) []string {
 			continue
 		}
 		written = r.bucket
+		if r.limit.ByClient {
+			networks = []string{networkLine(e)}
+		}
 		zone, key := zoneOf(r.limit, r.bucket, e)
 		rate, _ := rateOf(r.limit)
 		zones = append(zones, fmt.Sprintf("  limit_req_zone %s zone=%s:16m rate=%s;", key, zone, rate))
@@ -52,25 +55,42 @@ func limitZones(routes []route, e edge) []string {
 	if zones == nil {
 		return nil
 	}
-	return slices.Concat([]string{"  limit_req_status 429;", "  js_set $pf_429_kind pf.limitedKind;"}, zones)
+	return slices.Concat([]string{"  limit_req_status 429;", "  js_set $pf_429_kind pf.limitedKind;"}, networks, zones)
+}
+
+// networkLine is the map that gives a limit by client its key, what the Envoy output counts as one client: an IPv4
+// address whole, an IPv4 address written as IPv6, ::ffff:a.b.c.d, whole, and every other IPv6 address by its /64
+// network, the block one client holds, so a client cannot start a new count by moving inside it. Under client_address
+// connection it reads the peer's address as nginx holds it, 4 bytes for IPv4 and 16 for IPv6, and keeps the first 8 of
+// the 16; under forwarded it reads the script's client key (clientKeyLine), whose IPv6 addresses are eight groups
+// without leading zeros, and keeps the first four. A value of neither form is its own key. It is a map beside the
+// client's address and not a change of it, because hash.client hashes the whole address, as Envoy does. Measured on
+// nginx 1.30.6 and 1.31.8, an address whose bytes hold a line feed, which the s flag lets . match, among the peers.
+func networkLine(e edge) string {
+	source, key, network := "$pf_client_key", "$pf_client_network", `^(?!0:0:0:0:0:ffff:)(?<pf_net>(?:[0-9a-f]+:){4})`
+	if e.connection {
+		source, key, network = "$binary_remote_addr", "$pf_peer_network", `(?s)^(?!\x00{10}\xff\xff)(?<pf_net>.{8}).{8}\z`
+	}
+	return "  map " + source + " " + key + " { " + regexKey(network) + " $pf_net; default " + source + "; }"
 }
 
 // zoneOf is the name and the key of the zone of the i-th limited entry, whose limit is limit: pf_rl_<i>_all for the one
-// text of by: all, pf_rl_<i>_peer for the connection's peer and pf_rl_<i>_client for the script's client key. The name
-// holds the kind of its key because nginx refuses a reload that gives a zone of the same name another key, and then
-// keeps the whole old configuration running: `nginx -s reload` exits 0, nginx -t passes the new file, and one [emerg]
-// line in the log is the only sign. With the kind in the name, a changed by, a changed client_address or two limited
-// entries of other kinds changing places name other zones, and nginx takes the reload; a changed rate keeps the name,
-// and nginx keeps the zone's counts across a reload, as for a reload of the same file, so two limited entries of one
-// kind that change places take each other's counts until they refill (measured on nginx 1.30.6 and 1.31.8).
+// text of by: all, pf_rl_<i>_peer_network for the network of the connection's peer and pf_rl_<i>_client_network for
+// that of the script's client key (networkLine). The name holds the kind of its key because nginx refuses a reload that
+// gives a zone of the same name another key, and then keeps the whole old configuration running: `nginx -s reload`
+// exits 0, nginx -t passes the new file, and one [emerg] line in the log is the only sign. With the kind in the name, a
+// changed by, a changed client_address or two limited entries of other kinds changing places name other zones, and
+// nginx takes the reload; a changed rate keeps the name, and nginx keeps the zone's counts across a reload, as for a
+// reload of the same file, so two limited entries of one kind that change places take each other's counts until they
+// refill (measured on nginx 1.30.6 and 1.31.8).
 func zoneOf(limit *model.RateLimit, i int, e edge) (zone, key string) {
 	kind, key := "all", `"all"`
 	switch {
 	case !limit.ByClient:
 	case e.connection:
-		kind, key = "peer", "$binary_remote_addr"
+		kind, key = "peer_network", "$pf_peer_network"
 	default:
-		kind, key = "client", "$pf_client_key"
+		kind, key = "client_network", "$pf_client_network"
 	}
 	return "pf_rl_" + strconv.Itoa(i) + "_" + kind, key
 }
@@ -79,8 +99,8 @@ func zoneOf(limit *model.RateLimit, i int, e edge) (zone, key string) {
 // forwarded, the last X-Forwarded-For entry when it is an address and the peer otherwise, which nginx's realip module
 // reads otherwise in five forms (a port, brackets, a leading zero, a tab, another spelling of an IPv6 address) and the
 // script's clientKey reads as Envoy does in every form (measured on nginx 1.30.6 and 1.31.8 beside Envoy 1.40.2). It
-// is written when a route limits by client or a service hashes the client, nil otherwise and under connection, whose
-// key is the peer itself.
+// is written when a route limits by client or a service hashes the client, nil otherwise and under connection, where
+// both read the peer from $binary_remote_addr.
 func clientKeyLine(g *model.Gateway, e edge) []string {
 	if e.connection {
 		return nil
