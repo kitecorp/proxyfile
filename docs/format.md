@@ -313,3 +313,13 @@ byte as 2.6.0 renders it, for each target, and so does its RPC table.
 client, a whole number from 1 to 4294967295 ([`envoy`](envoy.md#envoyrate_limit_clients)). A file that does not write it
 keeps 65,536, as 2.6.0 did. `--target nginx` and `--target haproxy` leave it as written, as they leave the rest of the
 `envoy` block.
+
+## After 2.7.0
+
+Render an nginx file again after the upgrade when it writes a `rate_limit` that counts by client (`by: client`, the
+default): an IPv6 client is counted by its /64 network, as the Envoy and HAProxy outputs count it, where 2.7.0 counted
+each of its addresses on its own, so the limit is stricter for IPv6 clients, and all the clients of one /64 network
+share one count. An IPv4 client is counted by its address, as before ([Rate limits](routes.md#rate-limits)). nginx takes
+the new file with a reload, and the counts of such a limit start again then. Until such a file is rendered again,
+`proxyfile check` reports its 2.7.0 output as different. Every other nginx file, one whose limits are all `by: all`
+among them, and every Envoy and HAProxy file render byte for byte as 2.7.0 renders them. No key is new.

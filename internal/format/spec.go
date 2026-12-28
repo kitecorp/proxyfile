@@ -247,7 +247,7 @@ var RateLimit = Field{Name: "rate_limit", Doc: "How many requests the route admi
 		{Name: "per", Doc: "The period.", Kind: Text, Required: true, Pattern: model.TimePattern, Expect: "a time such as 1s or 1m", Rule: "At least `1s`."},
 		{Name: "burst", Doc: "Extra requests admitted above requests after a quiet spell; 0 when not written.", Kind: Int, Min: 0, Max: largestUint32,
 			Rule: "`requests` and `burst` together at most 4294967295."},
-		{Name: "by", Doc: "client counts each client on its own, by its IPv4 address or its IPv6 /64 network, or in the nginx output by its whole address; all counts every client together; client when not written.", Kind: Enum,
+		{Name: "by", Doc: "client counts each client on its own, by its IPv4 address or its IPv6 /64 network; all counts every client together; client when not written.", Kind: Enum,
 			Values: []string{"client", "all"}, Rule: "The client's address is the one `client_address` names."},
 	}}
 

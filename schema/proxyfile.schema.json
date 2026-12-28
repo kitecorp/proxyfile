@@ -575,7 +575,7 @@
                         "type": "integer"
                       },
                       "by": {
-                        "description": "client counts each client on its own, by its IPv4 address or its IPv6 /64 network, or in the nginx output by its whole address; all counts every client together; client when not written.",
+                        "description": "client counts each client on its own, by its IPv4 address or its IPv6 /64 network; all counts every client together; client when not written.",
                         "enum": [
                           "client",
                           "all"
@@ -722,7 +722,7 @@
                     "type": "integer"
                   },
                   "by": {
-                    "description": "client counts each client on its own, by its IPv4 address or its IPv6 /64 network, or in the nginx output by its whole address; all counts every client together; client when not written.",
+                    "description": "client counts each client on its own, by its IPv4 address or its IPv6 /64 network; all counts every client together; client when not written.",
                     "enum": [
                       "client",
                       "all"

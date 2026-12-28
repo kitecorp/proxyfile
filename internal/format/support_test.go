@@ -684,7 +684,7 @@ func TestHeaderNamesNeedNoEscaping(t *testing.T) {
 func TestLessStrictWarning(t *testing.T) {
 	for _, c := range []struct{ target, want string }{
 		{"envoy", ""},
-		{"nginx", `this nginx configuration is less strict than the Envoy output in 20 ways; docs/nginx.md lists them under "Where nginx is less strict than the Envoy output"`},
+		{"nginx", `this nginx configuration is less strict than the Envoy output in 19 ways; docs/nginx.md lists them under "Where nginx is less strict than the Envoy output"`},
 		{"haproxy", `this HAProxy configuration is less strict than the Envoy output in 12 ways; docs/haproxy.md lists them under "Where HAProxy is less strict than the Envoy output"`},
 	} {
 		target, _ := TargetNamed(c.target)
@@ -771,7 +771,6 @@ func TestLessStrictWays(t *testing.T) {
 			{"auth.ask", "a request whose client closes its connection during the check can still reach the service"},
 			{"auth.send_request", "under forwarded, an x-forwarded-proto that is neither http nor https is told to the check as it arrived"},
 			{"routes[].rpc.retries", "a retried request or call is sent again at once and with no limit on retries at the same time"},
-			{"routes[].rate_limit.by", "an IPv6 client that changes its address inside its /64 network gets a new count"},
 			{"log", "a chunked answer its service cuts short writes no upstream-failure line"},
 		}},
 	} {
