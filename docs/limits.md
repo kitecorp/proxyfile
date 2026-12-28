@@ -35,10 +35,11 @@ the filter counts no byte of it. No gRPC call and no Connect call with a body ca
 `grpc-encoding`, `content-encoding` or `connect-content-encoding` has any value other than `identity`, also when the
 header is written more than once, whatever its size: the filter counts the bytes it receives, and a compressed message
 is inflated only in the service. Each is refused before the service reads any of it. The five routes carry the method
-route's metadata and its question for the auth check, so a refused request takes a token from the rpc entry's
-`rate_limit` and the check is asked about it as about the method's own call; only the answer differs. What a caller
-gets, as the [conformance battery](conformance.md) checks it on Envoy 1.40.2 with a limit of 2,048 bytes and the
-Connect bridge on:
+route's metadata, all but the entry that says what the method's route can hold, and its question for the auth check. So
+a refused request takes a token from the rpc entry's `rate_limit` and the check is asked about it as about the method's
+own call, but [`envoy.held_bodies`](envoy.md#envoyheld_bodies) takes nothing from a client's budget for it and sets it
+no deadline. What a caller gets, as the [conformance battery](conformance.md) checks it on Envoy 1.40.2 with a limit of
+2,048 bytes and the Connect bridge on:
 
 | Request | Answer |
 |---|---|
